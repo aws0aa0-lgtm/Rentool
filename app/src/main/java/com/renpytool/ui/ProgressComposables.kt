@@ -108,26 +108,26 @@ fun ProgressScreen(
 
             // File / line count
             ProgressInfoRow(
-                label = if (uiState.operation == "translate_ai") "Lines:" else "Files:",
+                label = if (uiState.operation == "translate_ai") "الأسطر:" else "الملفات:",
                 value = uiState.fileCount
             )
 
             // Current file
             ProgressInfoRow(
-                label = "Current:",
+                label = "الحالي:",
                 value = uiState.currentFile,
                 maxLines = 2
             )
 
             // Speed
             ProgressInfoRow(
-                label = "Speed:",
+                label = "السرعة:",
                 value = uiState.speed
             )
 
             // ETA
             ProgressInfoRow(
-                label = "ETA:",
+                label = "المتبقي:",
                 value = uiState.eta
             )
 
@@ -392,17 +392,24 @@ private fun ErrorDialog(
     errorMessage: String,
     onDoneClick: () -> Unit
 ) {
+    val isLatin = errorMessage.firstOrNull()?.let { it.code < 128 } ?: false
     AlertDialog(
         onDismissRequest = { },
         title = {
-            Text("Error")
+            Text("حدث خطأ")
         },
         text = {
-            Text(errorMessage)
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    if (isLatin) androidx.compose.ui.unit.LayoutDirection.Ltr
+                    else androidx.compose.ui.platform.LocalLayoutDirection.current
+            ) {
+                Text(errorMessage)
+            }
         },
         confirmButton = {
             TextButton(onClick = onDoneClick) {
-                Text("OK")
+                Text("حسناً")
             }
         }
     )
