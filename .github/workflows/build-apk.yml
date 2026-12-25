@@ -36,11 +36,11 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android build-tools 35.0.0 & platform 34
-        run: sdkmanager "platforms;android-34" "build-tools;35.0.0"
+        run: |
+          SDKM="$(command -v sdkmanager || ls -1 $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | tail -n 1)"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          "$SDKM" "platforms;android-34" "build-tools;35.0.0"
 
       - name: Make gradlew executable
         run: chmod +x gradlew
