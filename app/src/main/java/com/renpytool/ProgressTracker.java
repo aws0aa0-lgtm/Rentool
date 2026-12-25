@@ -55,7 +55,7 @@ public class ProgressTracker {
         json.put("outputPath", data.outputPath != null ? data.outputPath : "");
 
         try (FileOutputStream out = new FileOutputStream(progressFile)) {
-            out.write(json.toString().getBytes());
+            out.write(json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
     }
 
@@ -75,7 +75,7 @@ public class ProgressTracker {
                 return null;
             }
 
-            String jsonString = new String(buffer, 0, bytesRead);
+            String jsonString = new String(buffer, 0, bytesRead, java.nio.charset.StandardCharsets.UTF_8);
             JSONObject json = new JSONObject(jsonString);
 
             ProgressData data = new ProgressData();

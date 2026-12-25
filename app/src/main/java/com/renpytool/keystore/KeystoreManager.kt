@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.Time
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -18,6 +19,8 @@ import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -45,6 +48,18 @@ class KeystoreManager(private val context: Context) {
         private const val CERT_C = "US"
         private const val CERT_VALIDITY_YEARS = 25
         private const val KEY_SIZE = 2048
+
+        private fun <T> withUsLocale(block: () -> T): T {
+            synchronized(KeystoreManager::class.java) {
+                val previous = Locale.getDefault()
+                return try {
+                    Locale.setDefault(Locale.US)
+                    block()
+                } finally {
+                    Locale.setDefault(previous)
+                }
+            }
+        }
     }
 
     init {
@@ -66,67 +81,68 @@ class KeystoreManager(private val context: Context) {
      */
     fun createKeystore(name: String, password: String): Result<KeystoreInfo> {
         return try {
-            val keystoreFile = File(keystoresDir, "$name.bks")
-            if (keystoreFile.exists()) {
-                return Result.failure(Exception("Keystore with name '$name' already exists"))
+            withUsLocale {
+                val keystoreFile = File(keystoresDir, "$name.bks")
+                if (keystoreFile.exists()) {
+                    return@withUsLocale Result.failure(Exception("Keystore with name '$name' already exists"))
+                }
+
+                // Generate RSA key pair
+                val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
+                keyPairGenerator.initialize(KEY_SIZE)
+                val keyPair = keyPairGenerator.generateKeyPair()
+
+                // Create self-signed certificate with explicit UTC / Locale.US ASN.1 Time
+                val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+                val now = calendar.time
+                calendar.add(Calendar.YEAR, CERT_VALIDITY_YEARS)
+                val expiryDate = calendar.time
+
+                val issuer = X500Name("CN=$CERT_CN, OU=$CERT_OU, O=$CERT_O, C=$CERT_C")
+                val serialNumber = BigInteger.valueOf(System.currentTimeMillis())
+
+                val certBuilder = JcaX509v3CertificateBuilder(
+                    issuer,
+                    serialNumber,
+                    Time(now, Locale.US),
+                    Time(expiryDate, Locale.US),
+                    issuer,
+                    keyPair.public
+                )
+
+                val signer = JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
+                val certificate = JcaX509CertificateConverter().getCertificate(certBuilder.build(signer))
+
+                // Create and save keystore
+                val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
+                keyStore.load(null, password.toCharArray())
+                keyStore.setKeyEntry(
+                    KEYSTORE_ALIAS,
+                    keyPair.private,
+                    password.toCharArray(),
+                    arrayOf(certificate)
+                )
+
+                FileOutputStream(keystoreFile).use { fos ->
+                    keyStore.store(fos, password.toCharArray())
+                }
+
+                // Save encrypted password
+                saveEncryptedPassword(name, password)
+
+                // Create and return KeystoreInfo
+                val keystoreInfo = KeystoreInfo(
+                    name = name,
+                    filePath = keystoreFile.absolutePath,
+                    alias = KEYSTORE_ALIAS,
+                    createdDate = System.currentTimeMillis(),
+                    certificateInfo = "CN=$CERT_CN, OU=$CERT_OU, O=$CERT_O, C=$CERT_C"
+                )
+
+                saveKeystoreMetadata(keystoreInfo)
+
+                Result.success(keystoreInfo)
             }
-
-            // Generate RSA key pair
-            val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
-            keyPairGenerator.initialize(KEY_SIZE)
-            val keyPair = keyPairGenerator.generateKeyPair()
-
-            // Create self-signed certificate
-            val now = Date()
-            val calendar = Calendar.getInstance()
-            calendar.time = now
-            calendar.add(Calendar.YEAR, CERT_VALIDITY_YEARS)
-            val expiryDate = calendar.time
-
-            val issuer = X500Name("CN=$CERT_CN, OU=$CERT_OU, O=$CERT_O, C=$CERT_C")
-            val serialNumber = BigInteger.valueOf(System.currentTimeMillis())
-
-            val certBuilder = JcaX509v3CertificateBuilder(
-                issuer,
-                serialNumber,
-                now,
-                expiryDate,
-                issuer,
-                keyPair.public
-            )
-
-            val signer = JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
-            val certificate = JcaX509CertificateConverter().getCertificate(certBuilder.build(signer))
-
-            // Create and save keystore
-            val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
-            keyStore.load(null, password.toCharArray())
-            keyStore.setKeyEntry(
-                KEYSTORE_ALIAS,
-                keyPair.private,
-                password.toCharArray(),
-                arrayOf(certificate)
-            )
-
-            FileOutputStream(keystoreFile).use { fos ->
-                keyStore.store(fos, password.toCharArray())
-            }
-
-            // Save encrypted password
-            saveEncryptedPassword(name, password)
-
-            // Create and return KeystoreInfo
-            val keystoreInfo = KeystoreInfo(
-                name = name,
-                filePath = keystoreFile.absolutePath,
-                alias = KEYSTORE_ALIAS,
-                createdDate = System.currentTimeMillis(),
-                certificateInfo = "CN=$CERT_CN, OU=$CERT_OU, O=$CERT_O, C=$CERT_C"
-            )
-
-            saveKeystoreMetadata(keystoreInfo)
-
-            Result.success(keystoreInfo)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -137,22 +153,24 @@ class KeystoreManager(private val context: Context) {
      */
     fun loadKeystore(keystoreInfo: KeystoreInfo): Result<Pair<PrivateKey, X509Certificate>> {
         return try {
-            if (!keystoreInfo.exists()) {
-                return Result.failure(Exception("Keystore file not found: ${keystoreInfo.name}"))
+            withUsLocale {
+                if (!keystoreInfo.exists()) {
+                    return@withUsLocale Result.failure(Exception("Keystore file not found: ${keystoreInfo.name}"))
+                }
+
+                val password = getDecryptedPassword(keystoreInfo.name)
+                    ?: return@withUsLocale Result.failure(Exception("Password not found for keystore: ${keystoreInfo.name}"))
+
+                val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
+                FileInputStream(keystoreInfo.file).use { fis ->
+                    keyStore.load(fis, password.toCharArray())
+                }
+
+                val privateKey = keyStore.getKey(keystoreInfo.alias, password.toCharArray()) as PrivateKey
+                val certificate = keyStore.getCertificate(keystoreInfo.alias) as X509Certificate
+
+                Result.success(Pair(privateKey, certificate))
             }
-
-            val password = getDecryptedPassword(keystoreInfo.name)
-                ?: return Result.failure(Exception("Password not found for keystore: ${keystoreInfo.name}"))
-
-            val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
-            FileInputStream(keystoreInfo.file).use { fis ->
-                keyStore.load(fis, password.toCharArray())
-            }
-
-            val privateKey = keyStore.getKey(keystoreInfo.alias, password.toCharArray()) as PrivateKey
-            val certificate = keyStore.getCertificate(keystoreInfo.alias) as X509Certificate
-
-            Result.success(Pair(privateKey, certificate))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -227,45 +245,47 @@ class KeystoreManager(private val context: Context) {
      */
     fun importKeystore(sourceFile: File, name: String, password: String): Result<KeystoreInfo> {
         return try {
-            val keystoreFile = File(keystoresDir, "$name.bks")
-            if (keystoreFile.exists()) {
-                return Result.failure(Exception("Keystore with name '$name' already exists"))
+            withUsLocale {
+                val keystoreFile = File(keystoresDir, "$name.bks")
+                if (keystoreFile.exists()) {
+                    return@withUsLocale Result.failure(Exception("Keystore with name '$name' already exists"))
+                }
+
+                // Validate the keystore file with provided password
+                val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
+                FileInputStream(sourceFile).use { fis ->
+                    keyStore.load(fis, password.toCharArray())
+                }
+
+                // Get alias (use first alias if multiple exist)
+                val alias = keyStore.aliases().toList().firstOrNull()
+                    ?: return@withUsLocale Result.failure(Exception("No keys found in keystore"))
+
+                // Get certificate info
+                val cert = keyStore.getCertificate(alias) as? X509Certificate
+                    ?: return@withUsLocale Result.failure(Exception("Certificate not found in keystore"))
+
+                val certInfo = cert.subjectX500Principal.name
+
+                // Copy file
+                sourceFile.copyTo(keystoreFile, overwrite = false)
+
+                // Save encrypted password
+                saveEncryptedPassword(name, password)
+
+                // Create and save metadata
+                val keystoreInfo = KeystoreInfo(
+                    name = name,
+                    filePath = keystoreFile.absolutePath,
+                    alias = alias,
+                    createdDate = System.currentTimeMillis(),
+                    certificateInfo = certInfo
+                )
+
+                saveKeystoreMetadata(keystoreInfo)
+
+                Result.success(keystoreInfo)
             }
-
-            // Validate the keystore file with provided password
-            val keyStore = KeyStore.getInstance(KEYSTORE_TYPE, KEYSTORE_PROVIDER)
-            FileInputStream(sourceFile).use { fis ->
-                keyStore.load(fis, password.toCharArray())
-            }
-
-            // Get alias (use first alias if multiple exist)
-            val alias = keyStore.aliases().toList().firstOrNull()
-                ?: return Result.failure(Exception("No keys found in keystore"))
-
-            // Get certificate info
-            val cert = keyStore.getCertificate(alias) as? X509Certificate
-                ?: return Result.failure(Exception("Certificate not found in keystore"))
-
-            val certInfo = cert.subjectX500Principal.name
-
-            // Copy file
-            sourceFile.copyTo(keystoreFile, overwrite = false)
-
-            // Save encrypted password
-            saveEncryptedPassword(name, password)
-
-            // Create and save metadata
-            val keystoreInfo = KeystoreInfo(
-                name = name,
-                filePath = keystoreFile.absolutePath,
-                alias = alias,
-                createdDate = System.currentTimeMillis(),
-                certificateInfo = certInfo
-            )
-
-            saveKeystoreMetadata(keystoreInfo)
-
-            Result.success(keystoreInfo)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -311,7 +331,7 @@ class KeystoreManager(private val context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateEncryptionKey())
 
         val iv = cipher.iv
-        val encryptedBytes = cipher.doFinal(password.toByteArray())
+        val encryptedBytes = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
 
         // Combine IV and encrypted bytes
         val combined = iv + encryptedBytes
@@ -334,7 +354,7 @@ class KeystoreManager(private val context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateEncryptionKey(), spec)
 
             val decryptedBytes = cipher.doFinal(encryptedBytes)
-            String(decryptedBytes)
+            String(decryptedBytes, Charsets.UTF_8)
         } catch (e: Exception) {
             null
         }

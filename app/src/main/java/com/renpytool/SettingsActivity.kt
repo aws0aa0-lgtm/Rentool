@@ -182,7 +182,8 @@ class SettingsActivity : ComponentActivity() {
             .setMessage("Saved locally for Ren'Py Arabic translation.")
             .setView(layout)
             .setPositiveButton("Save") { _, _ ->
-                val newKey = keyInput.text?.toString()?.trim() ?: ""
+                val rawKey = keyInput.text?.toString() ?: ""
+                val newKey = LocalizationSettings.sanitizeApiKey(rawKey).first
                 val newModel = modelInput.text?.toString()?.trim().orEmpty().ifEmpty {
                     LocalizationSettings.DEFAULT_MODEL
                 }

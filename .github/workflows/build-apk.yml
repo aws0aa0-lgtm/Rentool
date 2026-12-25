@@ -54,7 +54,7 @@ jobs:
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="Rentool-aligned.apk"
           KEYSTORE="rentool-ci.jks"
-          FINAL="Rentool-Arabic-v1.7.5.apk"
+          FINAL="Rentool-Arabic-v1.7.6.apk"
 
           keytool -genkeypair -v \
             -keystore "$KEYSTORE" \
@@ -85,28 +85,28 @@ jobs:
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rentool-Arabic-v1.7.5-apk
-          path: Rentool-Arabic-v1.7.5.apk
+          name: Rentool-Arabic-v1.7.6-apk
+          path: Rentool-Arabic-v1.7.6.apk
           retention-days: 90
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.7.5-arabic"
+          TAG="v1.7.6-arabic"
           cat <<'EOF' > release_notes.md
-          إصلاحات مهمة في v1.7.5:
-          - تنظيف تلقائي لمفتاح الـ API من الرموز الخفية وعلامات اتجاه النص (BiDi/LRM/RLM/ZWSP/BOM/Quotes/Bearer) التي تسبب API_KEY_INVALID على لوحات المفاتيح العربية.
-          - استخدام ترويسة x-goog-api-key الرسمية مع Gemini وتخطي أجزاء التفكير (thought) في Gemini 2.5.
-          - دعم تلقائي ويدوي لعدة مزودين: Google Gemini وOpenRouter وOpenAI وGroq وDeepSeek أو أي Base URL مخصص.
-          - إصلاح عرض النص المعكوس (RTL) في حقول المفتاح والموديل والشرائح ورسائل الخطأ مع معاينة مقنّعة لطول وبادئة المفتاح.
+          إصلاحات شاملة في v1.7.6:
+          - إصلاح خطأ توقيع الـ APK على الهواتف العربية (`Invalid date string: Unparseable date`) عبر فرض `Locale.US` و`UTC` عند توليد وتوقيع شهادات BouncyCastle X.509 و`KeystoreManager`.
+          - إصلاح الترميز (`UTF-8`) في `ProgressTracker` و`KeystoreManager`، واستخدام `Locale.US` / `Locale.ROOT` في جميع عمليات التنسيق والمقارنة.
+          - تنظيف عناوين البطاقات في الواجهة الرئيسية وإصلاح اتجاه النص (LTR) وعدد الأسطر في رسائل الخطأ.
+          - تنظيف مفتاح الـ API تلقائياً من داخل شاشة الإعدادات أيضاً.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Rentool-Arabic-v1.7.5.apk --clobber
+            gh release upload "$TAG" Rentool-Arabic-v1.7.6.apk --clobber
           else
-            gh release create "$TAG" Rentool-Arabic-v1.7.5.apk \
+            gh release create "$TAG" Rentool-Arabic-v1.7.6.apk \
               --target "${{ github.sha }}" \
-              --title "Rentool Arabic Localizer v1.7.5" \
+              --title "Rentool Arabic Localizer v1.7.6" \
               --notes-file release_notes.md
           fi
           rm -f release_notes.md

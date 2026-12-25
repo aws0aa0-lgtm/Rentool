@@ -6,6 +6,7 @@ import com.android.apksig.ApkSigner
 import com.renpytool.keystore.KeystoreManager
 import com.renpytool.keystore.SigningOption
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.Time
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -20,6 +21,8 @@ import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -314,52 +317,75 @@ class ApkManager(private val context: Context) {
     }
 
     /**
+     * Execute a block with default Locale forced to US (synchronized) so BouncyCastle
+     * ASN.1 date formatting/parsing never emits Arabic-Indic digits on Arabic devices.
+     */
+    private fun <T> withUsLocale(block: () -> T): T {
+        synchronized(ApkManager::class.java) {
+            val previous = Locale.getDefault()
+            return try {
+                Locale.setDefault(Locale.US)
+                block()
+            } finally {
+                Locale.setDefault(previous)
+            }
+        }
+    }
+
+    /**
      * Sign APK using v1, v2, and v3 signature schemes with either a persistent keystore
      * or a temporary random RSA key.
      */
     fun signApk(unsignedApk: File, signedApk: File, signingOption: SigningOption?) {
         try {
-            val (privateKey, certificate) = when (signingOption) {
-                is SigningOption.CreateNew -> {
-                    val keystoreManager = KeystoreManager(context)
-                    val result = keystoreManager.createKeystore(signingOption.keystoreName, signingOption.password)
-                    if (result.isFailure) {
-                        throw Exception("Failed to create keystore: ${result.exceptionOrNull()?.message}")
+            withUsLocale {
+                val (privateKey, certificate) = when (signingOption) {
+                    is SigningOption.CreateNew -> {
+                        val keystoreManager = KeystoreManager(context)
+                        val result = keystoreManager.createKeystore(signingOption.keystoreName, signingOption.password)
+                        if (result.isFailure) {
+                            throw Exception("Failed to create keystore: ${result.exceptionOrNull()?.message}")
+                        }
+                        val loadResult = keystoreManager.loadKeystore(result.getOrThrow())
+                        if (loadResult.isFailure) {
+                            throw Exception("Failed to load created keystore: ${loadResult.exceptionOrNull()?.message}")
+                        }
+                        loadResult.getOrThrow()
                     }
-                    val loadResult = keystoreManager.loadKeystore(result.getOrThrow())
-                    if (loadResult.isFailure) {
-                        throw Exception("Failed to load created keystore: ${loadResult.exceptionOrNull()?.message}")
+
+                    is SigningOption.UseExisting -> {
+                        val keystoreManager = KeystoreManager(context)
+                        val loadResult = keystoreManager.loadKeystore(signingOption.keystoreInfo)
+                        if (loadResult.isFailure) {
+                            throw Exception("Failed to load keystore: ${loadResult.exceptionOrNull()?.message}")
+                        }
+                        loadResult.getOrThrow()
                     }
-                    loadResult.getOrThrow()
+
+                    else -> generateRandomKey()
                 }
 
-                is SigningOption.UseExisting -> {
-                    val keystoreManager = KeystoreManager(context)
-                    val loadResult = keystoreManager.loadKeystore(signingOption.keystoreInfo)
-                    if (loadResult.isFailure) {
-                        throw Exception("Failed to load keystore: ${loadResult.exceptionOrNull()?.message}")
-                    }
-                    loadResult.getOrThrow()
+                signedApk.parentFile?.mkdirs()
+                if (signedApk.exists()) {
+                    signedApk.delete()
                 }
 
-                else -> generateRandomKey()
+                val signerConfig = ApkSigner.SignerConfig.Builder(
+                    "rentool",
+                    privateKey,
+                    listOf(certificate)
+                ).build()
+
+                ApkSigner.Builder(listOf(signerConfig))
+                    .setInputApk(unsignedApk)
+                    .setOutputApk(signedApk)
+                    .setV1SigningEnabled(true)
+                    .setV2SigningEnabled(true)
+                    .setV3SigningEnabled(true)
+                    .setV4SigningEnabled(false)
+                    .build()
+                    .sign()
             }
-
-            val signerConfig = ApkSigner.SignerConfig.Builder(
-                "rentool",
-                privateKey,
-                listOf(certificate)
-            ).build()
-
-            ApkSigner.Builder(listOf(signerConfig))
-                .setInputApk(unsignedApk)
-                .setOutputApk(signedApk)
-                .setV1SigningEnabled(true)
-                .setV2SigningEnabled(true)
-                .setV3SigningEnabled(true)
-                .setV4SigningEnabled(false)
-                .build()
-                .sign()
 
             Log.i(TAG, "APK signed successfully: ${signedApk.absolutePath}")
         } catch (e: Exception) {
@@ -369,7 +395,7 @@ class ApkManager(private val context: Context) {
     }
 
     private fun isSignatureEntry(name: String): Boolean {
-        val upper = name.uppercase()
+        val upper = name.uppercase(Locale.ROOT)
         if (!upper.startsWith("META-INF/")) return false
         return upper == "META-INF/MANIFEST.MF" ||
             upper.endsWith(".SF") ||
@@ -422,7 +448,7 @@ class ApkManager(private val context: Context) {
 
     private fun addZipEntry(out: ZipOutputStream, entryName: String, file: File) {
         // Keep font files and media uncompressed/STORED if needed for direct mmap; scripts deflated
-        val ext = file.extension.lowercase()
+        val ext = file.extension.lowercase(Locale.ROOT)
         val storeUncompressed = ext in listOf("ttf", "otf", "ogg", "mp3", "opus", "webm", "mp4")
         val entry = ZipEntry(entryName)
         if (storeUncompressed) {
@@ -448,29 +474,30 @@ class ApkManager(private val context: Context) {
         out.closeEntry()
     }
 
-    private fun generateRandomKey(): Pair<PrivateKey, X509Certificate> {
+    private fun generateRandomKey(): Pair<PrivateKey, X509Certificate> = withUsLocale {
         val keyPairGenerator = KeyPairGenerator.getInstance("RSA")
         keyPairGenerator.initialize(2048)
         val keyPair = keyPairGenerator.generateKeyPair()
 
-        val now = Date()
-        val calendar = Calendar.getInstance().apply {
-            time = now
-            add(Calendar.YEAR, 25)
-        }
+        val utc = TimeZone.getTimeZone("UTC")
+        val calendar = Calendar.getInstance(utc, Locale.US)
+        val now = calendar.time
+        calendar.add(Calendar.YEAR, 25)
+        val expiry = calendar.time
+
         val issuer = X500Name("CN=Rentool, OU=Localization, O=Rentool, C=US")
         val serialNumber = BigInteger.valueOf(System.currentTimeMillis())
 
         val certBuilder = JcaX509v3CertificateBuilder(
             issuer,
             serialNumber,
-            now,
-            calendar.time,
+            Time(now, Locale.US),
+            Time(expiry, Locale.US),
             issuer,
             keyPair.public
         )
         val signer = JcaContentSignerBuilder("SHA256withRSA").build(keyPair.private)
         val certificate = JcaX509CertificateConverter().getCertificate(certBuilder.build(signer))
-        return Pair(keyPair.private, certificate)
+        Pair(keyPair.private, certificate)
     }
 }

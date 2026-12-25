@@ -217,13 +217,21 @@ fun OperationCard(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
 
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = statusType.textColor(),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val isLatinStatus = statusText.firstOrNull()?.let { it.code < 128 } ?: false
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides
+                            if (isLatinStatus) androidx.compose.ui.unit.LayoutDirection.Ltr
+                            else androidx.compose.ui.platform.LocalLayoutDirection.current
+                    ) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusType.textColor(),
+                            maxLines = if (statusType == StatusType.Error) 4 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -288,12 +296,12 @@ fun MainScreenContent(
             ) {
                 // Staggered enter animation for each card
                 val cards = listOf(
-                    Triple("تعريب APK (Localize APK)", localizeStatus, com.renpytool.R.drawable.ic_apk_file to onLocalizeApkClick),
-                    Triple("تعريب مجلد (Localize Folder)", "اختيار مجلد game/ مباشرة", com.renpytool.R.drawable.ic_edit_rpy to onLocalizeFolderClick),
-                    Triple("Extract RPA", extractStatus, com.renpytool.R.drawable.ic_extract to onExtractClick),
-                    Triple("Create RPA", createStatus, com.renpytool.R.drawable.ic_create to onCreateClick),
-                    Triple("Decompile RPYC", decompileStatus, com.renpytool.R.drawable.ic_decompile to onDecompileClick),
-                    Triple("Edit RPY", editStatus, com.renpytool.R.drawable.ic_script_file to onEditClick),
+                    Triple("تعريب ملف APK", localizeStatus, com.renpytool.R.drawable.ic_apk_file to onLocalizeApkClick),
+                    Triple("تعريب مجلد لعبة", "اختيار مجلد game مباشرة", com.renpytool.R.drawable.ic_edit_rpy to onLocalizeFolderClick),
+                    Triple("فك أرشيف RPA", extractStatus, com.renpytool.R.drawable.ic_extract to onExtractClick),
+                    Triple("إنشاء أرشيف RPA", createStatus, com.renpytool.R.drawable.ic_create to onCreateClick),
+                    Triple("تفكيك RPYC", decompileStatus, com.renpytool.R.drawable.ic_decompile to onDecompileClick),
+                    Triple("محرر RPY", editStatus, com.renpytool.R.drawable.ic_script_file to onEditClick),
                 )
 
                 cards.forEachIndexed { index, (title, status, iconWithClick) ->

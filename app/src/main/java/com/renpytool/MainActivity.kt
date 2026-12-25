@@ -601,7 +601,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun formatSize(bytes: Long): String {
         val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-        return String.format("%.2f GB", gb)
+        return String.format(java.util.Locale.US, "%.2f GB", gb)
     }
 
     /**
@@ -657,7 +657,7 @@ class MainActivity : ComponentActivity() {
                             "This archive will extract to ${formatSize(totalSize)} ($fileCount files).\n\n" +
                             "Archive size: ${formatSize(archiveSize)}\n" +
                             "Extracted size: ${formatSize(totalSize)}\n" +
-                            "Expansion: ${String.format("%.1fx", expansionRatio)}\n\n" +
+                            "Expansion: ${String.format(java.util.Locale.US, "%.1fx", expansionRatio)}\n\n" +
                             "This may take a long time and use significant storage. Continue?"
                         )
                         .setPositiveButton("Continue") { _, _ ->
