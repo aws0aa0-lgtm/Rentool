@@ -76,9 +76,71 @@ class ProgressActivity : ComponentActivity() {
                         // Cancel the operation and close activity
                         setResult(Activity.RESULT_CANCELED)
                         finish()
-                    }
+                    },
+                    onInstallApkClick = { path -> installApk(path) },
+                    onShareApkClick = { path -> shareApk(path) }
                 )
             }
+        }
+    }
+
+    private fun installApk(apkPath: String) {
+        val file = java.io.File(apkPath)
+        if (!file.exists()) {
+            android.widget.Toast.makeText(this, "File not found: $apkPath", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:$packageName")
+                )
+                startActivity(permIntent)
+                android.widget.Toast.makeText(
+                    this,
+                    "Allow installing unknown apps, then tap Install APK again",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(this, "Install failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun shareApk(apkPath: String) {
+        val file = java.io.File(apkPath)
+        if (!file.exists()) {
+            android.widget.Toast.makeText(this, "File not found: $apkPath", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/vnd.android.package-archive"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "مشاركة ملف اللعبة المترجم"))
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(this, "Share failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 

@@ -141,7 +141,8 @@ class MainActivity : ComponentActivity() {
             onCreateClick = { startCreateFlow() },
             onDecompileClick = { startDecompileFlow() },
             onEditClick = { startEditRpyFlow() },
-            onLocalizeClick = { startLocalizeFlow() },
+            onLocalizeApkClick = { startLocalizeApkFlow() },
+            onLocalizeFolderClick = { startLocalizeFolderFlow() },
             onSettingsClick = { startSettingsActivity() },
             modifier = Modifier.fillMaxSize()
         )
@@ -777,11 +778,19 @@ class MainActivity : ComponentActivity() {
         startActivity(intent)
     }
 
-    private fun startLocalizeFlow() {
+    private fun startLocalizeApkFlow() {
+        val intent = Intent(this, FilePickerActivity::class.java).apply {
+            putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_FILE)
+            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, ".apk")
+            putExtra(FilePickerActivity.EXTRA_TITLE, "اختر ملف اللعبة (APK)")
+        }
+        localizeSourcePickerLauncher.launch(intent)
+    }
+
+    private fun startLocalizeFolderFlow() {
         val intent = Intent(this, FilePickerActivity::class.java).apply {
             putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_DIRECTORY)
-            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, "localize_source")
-            putExtra(FilePickerActivity.EXTRA_TITLE, "Select Game Folder or APK")
+            putExtra(FilePickerActivity.EXTRA_TITLE, "اختر مجلد اللعبة (game)")
         }
         localizeSourcePickerLauncher.launch(intent)
     }

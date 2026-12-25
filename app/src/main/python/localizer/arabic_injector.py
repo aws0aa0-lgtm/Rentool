@@ -185,6 +185,7 @@ def inject_arabic_support(
     inject_font: bool = True,
     auto_activate: bool = True,
     arabic_mode: str = "auto",
+    version_override: Optional[str] = None,
 ) -> dict:
     """
     Inject Arabic font(s) and 00_arabic_support.rpy into game_dir.
@@ -203,6 +204,15 @@ def inject_arabic_support(
         }
 
     ver_tuple, ver_str = detect_renpy_version(game_dir)
+    if ver_tuple is None and version_override:
+        try:
+            parts = [int(p) for p in str(version_override).split(".")[:3]]
+            while len(parts) < 3:
+                parts.append(0)
+            ver_tuple = (parts[0], parts[1], parts[2])
+            ver_str = f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}"
+        except Exception:
+            pass
     if arabic_mode == "auto":
         resolved_mode = "harfbuzz_rtl" if supports_harfbuzz_rtl(ver_tuple) else "legacy_reshape"
     else:

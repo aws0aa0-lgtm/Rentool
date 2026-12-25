@@ -64,18 +64,18 @@ class ApkManager(private val context: Context) {
     }
 
     /**
-     * Detect if an APK is a Ren'Py game by checking for x- prefixed assets
-     * or standard assets/game/ layout.
+     * Check whether the APK has enough free space in workDir to extract, repack, and align.
+     */
+    fun getRequiredWorkspaceBytes(apkFile: File): Long = (apkFile.length() * 2.5).toLong() + (64L * 1024L * 1024L)
+
+    /**
+     * Detect if an APK is a Ren'Py game by checking for assets/x-game/ or assets/game/.
      */
     fun detectRenpyApk(apkFile: File): Boolean {
         return try {
             ZipFile(apkFile).use { zip ->
                 zip.entries().asSequence().any { entry ->
-                    !entry.isDirectory &&
-                        entry.name.startsWith(ASSETS_PATH) &&
-                        (entry.name.contains("/$RENPY_ASSET_PREFIX") ||
-                            entry.name.startsWith("${ASSETS_PATH}x-game/") ||
-                            entry.name.startsWith("${ASSETS_PATH}game/"))
+                    !entry.isDirectory && isGameAssetEntry(entry.name)
                 }
             }
         } catch (e: Exception) {
@@ -85,15 +85,13 @@ class ApkManager(private val context: Context) {
     }
 
     /**
-     * Check whether the APK uses Ren'Py's `x-` asset path prefixing scheme.
+     * Check whether the APK uses Ren'Py's `x-` asset path prefixing scheme for game assets.
      */
     fun usesRenpyXPrefix(apkFile: File): Boolean {
         return try {
             ZipFile(apkFile).use { zip ->
                 zip.entries().asSequence().any { entry ->
-                    !entry.isDirectory &&
-                        entry.name.startsWith(ASSETS_PATH) &&
-                        hasRenpyPrefix(entry.name)
+                    !entry.isDirectory && isXPrefixedGameEntry(entry.name)
                 }
             }
         } catch (e: Exception) {
@@ -101,9 +99,66 @@ class ApkManager(private val context: Context) {
         }
     }
 
+    private fun isXPrefixedGameEntry(entryName: String): Boolean {
+        val parts = entryName.split("/")
+        return parts.size >= 3 &&
+            parts[0].equals("assets", ignoreCase = true) &&
+            parts[1].equals("${RENPY_ASSET_PREFIX}game", ignoreCase = true)
+    }
+
+    private fun isPlainGameEntry(entryName: String): Boolean {
+        val parts = entryName.split("/")
+        return parts.size >= 3 &&
+            parts[0].equals("assets", ignoreCase = true) &&
+            parts[1].equals("game", ignoreCase = true)
+    }
+
+    private fun isGameAssetEntry(entryName: String): Boolean =
+        isXPrefixedGameEntry(entryName) || isPlainGameEntry(entryName)
+
     /**
-     * Extract Ren'Py game assets from an APK, normalizing `x-` prefixes so Python tools
-     * (rpatool, unrpyc, localizer) operate on standard directory structures.
+     * Inspect the APK in-memory to detect the Ren'Py engine version (e.g. "8.2.1" or "7.4.11")
+     * from game/script_version.txt or renpy/__init__.py without extracting engine files.
+     */
+    fun readRenpyVersionFromApk(apkFile: File): String? {
+        val regex = Regex("""\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)""")
+        return try {
+            ZipFile(apkFile).use { zip ->
+                val candidates = zip.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .filter { entry ->
+                        val lower = entry.name.lowercase()
+                        lower == "assets/x-game/x-script_version.txt" ||
+                            lower == "assets/game/script_version.txt" ||
+                            lower == "assets/x-renpy/x-__init__.py" ||
+                            lower == "assets/renpy/__init__.py"
+                    }
+                    .sortedBy { if (it.name.lowercase().contains("script_version")) 0 else 1 }
+                    .toList()
+
+                for (entry in candidates) {
+                    val text = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use {
+                        val buf = CharArray(4096)
+                        val n = it.read(buf)
+                        if (n > 0) String(buf, 0, n) else ""
+                    }
+                    val match = regex.find(text)
+                    if (match != null) {
+                        return@use "${match.groupValues[1]}.${match.groupValues[2]}.${match.groupValues[3]}"
+                    }
+                }
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to read Ren'Py version from APK", e)
+            null
+        }
+    }
+
+    /**
+     * Extract ONLY Ren'Py game assets (`assets/x-game/` or `assets/game/`), normalizing
+     * `x-` prefixes so Python tools (rpatool, unrpyc, localizer) operate on standard paths.
+     * Engine folders like `assets/x-renpy/` and `assets/private.mp3` stay untouched in the APK.
      */
     fun extractApkAssets(apkFile: File, outputDir: File): ExtractedApkLayout {
         val extractedFiles = mutableListOf<File>()
@@ -112,13 +167,9 @@ class ApkManager(private val context: Context) {
         ZipFile(apkFile).use { zip ->
             zip.entries().asSequence()
                 .filter { !it.isDirectory }
-                .filter { it.name.startsWith(ASSETS_PATH) }
                 .filter { entry ->
-                    if (hasXPrefix) {
-                        hasRenpyPrefix(entry.name)
-                    } else {
-                        entry.name.startsWith("${ASSETS_PATH}game/")
-                    }
+                    if (hasXPrefix) isXPrefixedGameEntry(entry.name)
+                    else isPlainGameEntry(entry.name)
                 }
                 .forEach { entry ->
                     val normalizedPath = if (hasXPrefix) {
@@ -153,14 +204,14 @@ class ApkManager(private val context: Context) {
             outputDir
         }
 
-        Log.i(TAG, "Extracted ${extractedFiles.size} assets (usesXPrefix=$hasXPrefix, gameDir=${gameDir.absolutePath})")
+        Log.i(TAG, "Extracted ${extractedFiles.size} game assets (usesXPrefix=$hasXPrefix, gameDir=${gameDir.absolutePath})")
         return ExtractedApkLayout(extractedFiles, hasXPrefix, gameDir)
     }
 
     /**
-     * Repackage APK with modified/localized game assets while stripping old META-INF
-     * signatures and properly restoring `x-` prefixes on modified and newly added files
-     * (e.g., game/fonts/NotoSansArabic-Regular.ttf, game/tl/arabic/...).
+     * Repackage APK with modified/localized game assets while keeping ALL engine files,
+     * native libs, manifest, resources, and non-game assets untouched byte-for-byte.
+     * Old META-INF signature entries are stripped so the APK can be cleanly re-signed.
      */
     fun repackageApk(
         originalApk: File,
@@ -172,24 +223,28 @@ class ApkManager(private val context: Context) {
             ZipFile(originalApk).use { zip ->
                 zip.entries().asSequence()
                     .filter { entry ->
-                        val isRenpyAsset = entry.name.startsWith(ASSETS_PATH) && (
-                            if (usesXPrefix) hasRenpyPrefix(entry.name)
-                            else entry.name.startsWith("${ASSETS_PATH}game/")
-                        )
+                        val isReplacedGameAsset = if (usesXPrefix) {
+                            isXPrefixedGameEntry(entry.name)
+                        } else {
+                            isPlainGameEntry(entry.name)
+                        }
                         val isOldSignature = isSignatureEntry(entry.name)
-                        !entry.isDirectory && !isRenpyAsset && !isOldSignature
+                        !entry.isDirectory && !isReplacedGameAsset && !isOldSignature
                     }
                     .forEach { entry ->
                         copyZipEntry(zip, entry, out)
                     }
             }
 
-            // Add all localized assets (skip internal backup/checkpoint artifacts)
+            // Add all localized game assets (skip internal backup/checkpoint artifacts)
             modifiedAssetsDir.walkTopDown()
                 .filter { it.isFile }
                 .filter { file ->
                     val rel = file.relativeTo(modifiedAssetsDir).path.replace(File.separatorChar, '/')
-                    !rel.contains(".rentool_backup/") && !rel.endsWith(".rentool_translation_checkpoint.db")
+                    !rel.contains(".rentool_backup/") &&
+                        !rel.endsWith(".rentool_translation_checkpoint.db") &&
+                        !rel.endsWith(".rentool_translation_checkpoint.db-wal") &&
+                        !rel.endsWith(".rentool_translation_checkpoint.db-shm")
                 }
                 .forEach { file ->
                     val relPath = file.relativeTo(modifiedAssetsDir).path.replace(File.separatorChar, '/')

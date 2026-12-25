@@ -246,7 +246,8 @@ fun MainScreenContent(
     onCreateClick: () -> Unit,
     onDecompileClick: () -> Unit,
     onEditClick: () -> Unit,
-    onLocalizeClick: () -> Unit,
+    onLocalizeApkClick: () -> Unit,
+    onLocalizeFolderClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -287,7 +288,8 @@ fun MainScreenContent(
             ) {
                 // Staggered enter animation for each card
                 val cards = listOf(
-                    Triple("Localize Game (تعريب)", localizeStatus, com.renpytool.R.drawable.ic_edit_rpy to onLocalizeClick),
+                    Triple("تعريب APK (Localize APK)", localizeStatus, com.renpytool.R.drawable.ic_apk_file to onLocalizeApkClick),
+                    Triple("تعريب مجلد (Localize Folder)", "اختيار مجلد game/ مباشرة", com.renpytool.R.drawable.ic_edit_rpy to onLocalizeFolderClick),
                     Triple("Extract RPA", extractStatus, com.renpytool.R.drawable.ic_extract to onExtractClick),
                     Triple("Create RPA", createStatus, com.renpytool.R.drawable.ic_create to onCreateClick),
                     Triple("Decompile RPYC", decompileStatus, com.renpytool.R.drawable.ic_decompile to onDecompileClick),

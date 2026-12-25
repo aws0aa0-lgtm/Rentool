@@ -119,11 +119,24 @@ class LocalizationManager(private val context: Context) {
 
     private fun isCanceled(cancelFlag: File): Boolean = cancelFlag.exists()
 
+    private fun clearStaleBytecodeCaches(gameDir: File) {
+        val cacheDir = File(gameDir, "cache")
+        if (!cacheDir.isDirectory) return
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.lowercase().endsWith(".rpyb")) {
+                Log.d(TAG, "Removing stale Ren'Py cache: ${file.name}")
+                file.delete()
+            }
+        }
+    }
+
     /**
      * Extract all .rpa / .arc archives found inside gameDir.
-     * When removeAfterExtract is true (recommended for localization), extracted archives
-     * are deleted (in temp APK dir) or moved to .rentool_backup/rpa/ (in folder mode)
-     * so Ren'Py loads the translated .rpy scripts instead of shadowed archive contents.
+     * When removeAfterExtract is true (recommended for localization), successfully extracted
+     * archives are deleted (in temp APK dir) or backed up (in folder mode) so Ren'Py loads
+     * the translated .rpy scripts instead of shadowed archive contents.
+     * If a single archive fails (e.g. an obfuscated media-only archive), it is left untouched
+     * so game assets remain intact as long as scripts are still available.
      */
     private fun extractArchivesInGameDir(
         gameDir: File,
@@ -145,6 +158,9 @@ class LocalizationManager(private val context: Context) {
         if (archives.isEmpty()) return
 
         val customKey = settings.customRpaKey.trim().ifEmpty { null }
+        var firstError: String? = null
+        var extractedAny = false
+
         for ((idx, archive) in archives.withIndex()) {
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
             writeStepProgress(
@@ -171,10 +187,12 @@ class LocalizationManager(private val context: Context) {
             val success = result?.callAttr("__getitem__", "success")?.toJava(Boolean::class.java) ?: false
             if (!success) {
                 val msg = result?.callAttr("__getitem__", "message")?.toString() ?: "Unknown RPA error"
-                Log.w(TAG, "Failed extracting ${archive.name}: $msg")
-                throw Exception("Failed to extract ${archive.name}: $msg")
+                Log.w(TAG, "Skipping archive ${archive.name}: $msg")
+                if (firstError == null) firstError = "${archive.name}: $msg"
+                continue
             }
 
+            extractedAny = true
             if (settings.removeExtractedRpa) {
                 if (backupDir != null) {
                     val rel = archive.relativeTo(gameDir)
@@ -185,6 +203,17 @@ class LocalizationManager(private val context: Context) {
                     }
                 }
                 archive.delete()
+            }
+        }
+
+        // Only fail hard if no archive extracted and no loose scripts exist at all
+        if (!extractedAny && firstError != null) {
+            val hasScripts = gameDir.walkTopDown().any {
+                it.isFile && !it.absolutePath.contains(".rentool_backup") &&
+                    it.extension.lowercase() in listOf("rpy", "rpyc", "rpym", "rpymc")
+            }
+            if (!hasScripts) {
+                throw Exception("Failed to extract RPA archives ($firstError). Try setting a custom hex key.")
             }
         }
     }
@@ -213,7 +242,19 @@ class LocalizationManager(private val context: Context) {
                 throw Exception("Not a recognized Ren'Py APK (missing assets/x-game or assets/game)")
             }
 
-            // 1. Extract APK assets
+            // Pre-flight storage validation
+            val requiredBytes = apkManager.getRequiredWorkspaceBytes(apkFile)
+            val usableBytes = context.cacheDir.usableSpace
+            if (usableBytes in 1 until requiredBytes) {
+                val reqMb = requiredBytes / (1024 * 1024)
+                val freeMb = usableBytes / (1024 * 1024)
+                throw Exception("Insufficient free storage (need ~${reqMb} MB, available ${freeMb} MB)")
+            }
+
+            val detectedApkVersion = apkManager.readRenpyVersionFromApk(apkFile)
+            Log.i(TAG, "Detected Ren'Py version from APK: ${detectedApkVersion ?: "unknown"}")
+
+            // 1. Extract ONLY game assets (assets/x-game or assets/game)
             writeStepProgress(tracker, "extract_apk", "Extracting APK game assets...", startTime)
             val layout = apkManager.extractApkAssets(apkFile, tempExtractDir)
             if (layout.extractedFiles.isEmpty()) {
@@ -273,11 +314,17 @@ class LocalizationManager(private val context: Context) {
                 false, // No backup inside temp APK extraction dir
                 settings.removeStaleRpyc,
                 settings.skipTranslation,
+                detectedApkVersion,
             )
 
             val parsed = parsePythonResult(pyResult, outputApk.absolutePath)
             if (!parsed.success) {
                 return@withContext parsed
+            }
+
+            // Clear stale Ren'Py bytecode caches so translated .rpy files recompile on launch
+            if (settings.removeStaleRpyc && settings.outputMode == LocalizationSettings.OutputMode.IN_PLACE) {
+                clearStaleBytecodeCaches(layout.gameDir)
             }
 
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
@@ -292,7 +339,7 @@ class LocalizationManager(private val context: Context) {
             )
 
             // 6. Properly align APK (4-byte resources.arsc / 16KB .so)
-            writeStepProgress(tracker, "align_apk", "Aligning APK...", startTime)
+            writeStepProgress(tracker, "align_apk", "Aligning APK (16KB)...", startTime)
             apkManager.alignApk(tempUnsignedApk, tempAlignedApk)
 
             // 7. Sign APK with chosen keystore or random key
@@ -307,6 +354,9 @@ class LocalizationManager(private val context: Context) {
                 totalFiles = maxOf(1, parsed.totalLines)
                 processedFiles = totalFiles
                 currentFile = "Complete: ${outputApk.name}"
+                originalSizeBytes = apkFile.length()
+                compressedSizeBytes = outputApk.length()
+                outputPath = outputApk.absolutePath
             }
             tracker.writeProgress(finalProgress)
 

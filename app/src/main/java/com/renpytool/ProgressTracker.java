@@ -49,9 +49,10 @@ public class ProgressTracker {
         json.put("totalBatchCount", data.totalBatchCount);
         json.put("currentBatchFileName", data.currentBatchFileName != null ? data.currentBatchFileName : "");
 
-        // Compression fields
+        // Output metadata fields
         json.put("originalSizeBytes", data.originalSizeBytes);
         json.put("compressedSizeBytes", data.compressedSizeBytes);
+        json.put("outputPath", data.outputPath != null ? data.outputPath : "");
 
         try (FileOutputStream out = new FileOutputStream(progressFile)) {
             out.write(json.toString().getBytes());
@@ -93,9 +94,10 @@ public class ProgressTracker {
             data.totalBatchCount = json.optInt("totalBatchCount", 0);
             data.currentBatchFileName = json.optString("currentBatchFileName", "");
 
-            // Compression fields
+            // Output metadata fields
             data.originalSizeBytes = json.optLong("originalSizeBytes", 0);
             data.compressedSizeBytes = json.optLong("compressedSizeBytes", 0);
+            data.outputPath = json.optString("outputPath", "");
 
             return data;
 

@@ -19,9 +19,10 @@ public class ProgressData {
     public int totalBatchCount;        // Total items in batch (0 = no batch)
     public String currentBatchFileName; // Name of current batch file/folder
 
-    // Compression-specific fields
-    public long originalSizeBytes = 0;     // Original file size before compression
-    public long compressedSizeBytes = 0;   // Compressed file size
+    // Output / result metadata (e.g. generated localized APK path)
+    public long originalSizeBytes = 0;
+    public long compressedSizeBytes = 0;
+    public String outputPath = "";
 
     // For smoothed ETA calculation
     private long lastEtaUpdateTime = 0;

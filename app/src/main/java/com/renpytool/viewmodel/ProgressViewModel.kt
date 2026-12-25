@@ -32,9 +32,10 @@ data class ProgressUiState(
     val totalFiles: Int = 0,
     val elapsedMs: Long = 0,
     val operation: String = "",
-    // Compression-specific fields
+    // Output metadata fields
     val originalSizeBytes: Long = 0,
-    val compressedSizeBytes: Long = 0
+    val compressedSizeBytes: Long = 0,
+    val outputPath: String = ""
 )
 
 class ProgressViewModel(application: Application) : AndroidViewModel(application) {
@@ -194,7 +195,8 @@ class ProgressViewModel(application: Application) : AndroidViewModel(application
                     elapsedMs = data.getElapsedMs(),
                     operation = data.operation,
                     originalSizeBytes = data.originalSizeBytes,
-                    compressedSizeBytes = data.compressedSizeBytes
+                    compressedSizeBytes = data.compressedSizeBytes,
+                    outputPath = data.outputPath ?: ""
                 )
             }
         }

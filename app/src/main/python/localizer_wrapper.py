@@ -115,6 +115,7 @@ def localize_game(
     backup_originals=True,
     remove_stale_rpyc=True,
     skip_translation=False,
+    version_override=None,
 ):
     """
     Run extraction, checkpointed Gemini translation, script application, and Arabic injection.
@@ -169,8 +170,17 @@ def localize_game(
         unique_sources = list(dict.fromkeys(all_sources))
         total_unique = len(unique_sources)
 
-        # Resolve Arabic rendering mode early so we know whether to reshape
+        # Resolve Arabic rendering mode early (prefer version_override read from APK if present)
         ver_tuple, ver_str = arabic_injector.detect_renpy_version(game_dir)
+        if ver_tuple is None and version_override:
+            try:
+                parts = [int(p) for p in str(version_override).split(".")[:3]]
+                while len(parts) < 3:
+                    parts.append(0)
+                ver_tuple = (parts[0], parts[1], parts[2])
+                ver_str = f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}"
+            except Exception:
+                pass
         resolved_arabic_mode = (
             ("harfbuzz_rtl" if arabic_injector.supports_harfbuzz_rtl(ver_tuple) else "legacy_reshape")
             if arabic_mode == "auto"
@@ -308,6 +318,7 @@ def localize_game(
             inject_font=bool(inject_font),
             auto_activate=bool(auto_activate),
             arabic_mode=resolved_arabic_mode,
+            version_override=ver_str if ver_str != "unknown" else None,
         )
 
         msg = (

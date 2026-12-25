@@ -32,6 +32,8 @@ fun ProgressScreen(
     onDecompileClick: () -> Unit,
     onDoneClick: () -> Unit,
     onCancelClick: (() -> Unit)? = null,
+    onInstallApkClick: ((String) -> Unit)? = null,
+    onShareApkClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showCancelDialog by remember { mutableStateOf(false) }
@@ -191,6 +193,16 @@ fun ProgressScreen(
                     onDecompileClick = onDecompileClick,
                     onDoneClick = onDoneClick
                 )
+            } else if (uiState.operation == "localize_apk" && uiState.outputPath.isNotEmpty()) {
+                ApkLocalizedDialog(
+                    outputPath = uiState.outputPath,
+                    totalLines = uiState.totalFiles,
+                    outputSizeBytes = uiState.compressedSizeBytes,
+                    elapsedMs = uiState.elapsedMs,
+                    onInstallClick = { onInstallApkClick?.invoke(uiState.outputPath) },
+                    onShareClick = { onShareApkClick?.invoke(uiState.outputPath) },
+                    onDoneClick = onDoneClick
+                )
             } else {
                 SuccessDialog(
                     totalFiles = uiState.totalFiles,
@@ -278,60 +290,69 @@ private fun ExtractCompletionDialog(
 }
 
 @Composable
-private fun CompressionSuccessDialog(
-    totalFiles: Int,
+private fun ApkLocalizedDialog(
+    outputPath: String,
+    totalLines: Int,
+    outputSizeBytes: Long,
     elapsedMs: Long,
-    originalSizeBytes: Long,
-    compressedSizeBytes: Long,
+    onInstallClick: () -> Unit,
+    onShareClick: () -> Unit,
     onDoneClick: () -> Unit
 ) {
-    val reductionPercent = if (originalSizeBytes > 0) {
-        ((originalSizeBytes - compressedSizeBytes).toDouble() / originalSizeBytes * 100.0)
-    } else {
-        0.0
-    }
+    val fileName = remember(outputPath) { java.io.File(outputPath).name }
 
     AlertDialog(
         onDismissRequest = { },
         title = {
-            Text("Compression Complete!")
+            Text("اللعبة المترجمة جاهزة!")
         },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    String.format(
-                        Locale.US,
-                        "Successfully compressed %d files in %s",
-                        totalFiles,
-                        formatTime(elapsedMs)
-                    ),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    "Original Size: ${formatBytes(originalSizeBytes)}",
+                    text = "تم تعريب اللعبة وإعادة حزمها وتوقيعها بنجاح في ${formatTime(elapsedMs)}.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    "Compressed Size: ${formatBytes(compressedSizeBytes)}",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "الملف: $fileName",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
+                if (outputSizeBytes > 0) {
+                    Text(
+                        text = "الحجم: ${formatBytes(outputSizeBytes)} • الأسطر: $totalLines",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
-                    String.format(Locale.US, "Reduction: %.1f%%", reductionPercent),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = outputPath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "ملاحظة: إذا كانت النسخة الأصلية مثبّتة، احذفها أولاً ثم ثبّت هذه النسخة.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onInstallClick,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("تثبيت الـ APK")
+                }
+                OutlinedButton(
+                    onClick = onShareClick,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("مشاركة الملف")
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = onDoneClick) {
-                Text("OK")
+                Text("تم")
             }
         }
     )
