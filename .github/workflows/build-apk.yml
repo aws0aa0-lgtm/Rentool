@@ -94,15 +94,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.7.5-arabic"
+          cat <<'EOF' > release_notes.md
+          إصلاحات مهمة في v1.7.5:
+          - تنظيف تلقائي لمفتاح الـ API من الرموز الخفية وعلامات اتجاه النص (BiDi/LRM/RLM/ZWSP/BOM/Quotes/Bearer) التي تسبب API_KEY_INVALID على لوحات المفاتيح العربية.
+          - استخدام ترويسة x-goog-api-key الرسمية مع Gemini وتخطي أجزاء التفكير (thought) في Gemini 2.5.
+          - دعم تلقائي ويدوي لعدة مزودين: Google Gemini وOpenRouter وOpenAI وGroq وDeepSeek أو أي Base URL مخصص.
+          - إصلاح عرض النص المعكوس (RTL) في حقول المفتاح والموديل والشرائح ورسائل الخطأ مع معاينة مقنّعة لطول وبادئة المفتاح.
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Rentool-Arabic-v1.7.5.apk --clobber
           else
             gh release create "$TAG" Rentool-Arabic-v1.7.5.apk \
               --target "${{ github.sha }}" \
               --title "Rentool Arabic Localizer v1.7.5" \
-              --notes "إصلاحات مهمة في v1.7.5:
-- تنظيف تلقائي لمفتاح الـ API من الرموز الخفية وعلامات اتجاه النص (BiDi/LRM/RLM/ZWSP/BOM/Quotes/Bearer) التي تسبب API_KEY_INVALID على لوحات المفاتيح العربية.
-- استخدام ترويسة x-goog-api-key الرسمية مع Gemini وتخطي أجزاء التفكير (thought) في Gemini 2.5.
-- دعم تلقائي ويدوي لعدة مزودين: Google Gemini وOpenRouter وOpenAI وGroq وDeepSeek أو أي Base URL مخصص.
-- إصلاح عرض النص المعكوس (RTL) في حقول المفتاح والموديل والشرائح ورسائل الخطأ مع معاينة مقنّعة لطول وبادئة المفتاح."
+              --notes-file release_notes.md
           fi
+          rm -f release_notes.md
