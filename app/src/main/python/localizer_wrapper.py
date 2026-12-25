@@ -33,10 +33,16 @@ def _is_canceled(cancel_flag_file):
     return bool(cancel_flag_file and os.path.exists(cancel_flag_file))
 
 
-def test_gemini_connection(api_key, model="gemini-2.5-flash"):
-    """Quickly verify Gemini API key and model connectivity."""
+def test_gemini_connection(api_key, model="gemini-2.5-flash", provider="auto", api_base=""):
+    """Quickly verify API key, provider, and model connectivity."""
     try:
-        translator = GeminiTranslator(api_key=api_key, model=model, max_retries=2)
+        translator = GeminiTranslator(
+            api_key=api_key,
+            model=model,
+            max_retries=2,
+            provider=provider or "auto",
+            api_base=api_base or "",
+        )
         ok, msg = translator.test_connection()
         return dict(success=bool(ok), message=str(msg))
     except Exception as e:
@@ -116,6 +122,8 @@ def localize_game(
     remove_stale_rpyc=True,
     skip_translation=False,
     version_override=None,
+    provider="auto",
+    api_base="",
 ):
     """
     Run extraction, checkpointed Gemini translation, script application, and Arabic injection.
@@ -214,6 +222,8 @@ def localize_game(
                     glossary=glossary or "",
                     max_retries=max_retries,
                     request_delay_ms=request_delay_ms,
+                    provider=provider or "auto",
+                    api_base=api_base or "",
                 )
 
                 done_count = cached_count

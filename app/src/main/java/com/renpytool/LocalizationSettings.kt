@@ -7,9 +7,11 @@ import android.content.SharedPreferences
  * Configuration settings for Ren'Py Arabic localization & Gemini AI translation.
  */
 data class LocalizationSettings(
-    // Gemini AI settings
+    // AI Translation settings
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_MODEL,
+    val apiProvider: ApiProvider = ApiProvider.AUTO,
+    val customApiBaseUrl: String = "",
     val batchSize: Int = 30,
     val requestDelayMs: Int = 350,
     val maxRetries: Int = 4,
@@ -32,6 +34,20 @@ data class LocalizationSettings(
     val removeExtractedRpa: Boolean = true,
     val removeStaleRpyc: Boolean = true,
 ) {
+    enum class ApiProvider(val pyValue: String, val label: String) {
+        AUTO("auto", "Auto"),
+        GEMINI("gemini", "Gemini"),
+        OPENROUTER("openrouter", "OpenRouter"),
+        OPENAI("openai", "OpenAI"),
+        GROQ("groq", "Groq"),
+        DEEPSEEK("deepseek", "DeepSeek");
+
+        companion object {
+            fun fromString(value: String?): ApiProvider =
+                values().find { it.name == value || it.pyValue == value } ?: AUTO
+        }
+    }
+
     enum class OutputMode(val pyValue: String, val label: String) {
         IN_PLACE("in_place", "Direct in-place (Recommended for APK)"),
         TL_ARABIC("tl_arabic", "game/tl/arabic/ folder (Keep originals)");
@@ -61,9 +77,51 @@ data class LocalizationSettings(
             "gemini-2.0-flash",
         )
 
+        /**
+         * Remove invisible Unicode BiDi/zero-width/control characters, whitespace,
+         * surrounding quotes, and accidental prefixes pasted on Arabic Android keyboards.
+         */
+        fun sanitizeApiKey(raw: String): Pair<String, Int> {
+            var removed = 0
+            val sb = StringBuilder()
+            for (ch in raw) {
+                val type = Character.getType(ch)
+                if (ch.isWhitespace() ||
+                    type == Character.FORMAT.toInt() ||
+                    type == Character.CONTROL.toInt() ||
+                    type == Character.SPACE_SEPARATOR.toInt() ||
+                    type == Character.LINE_SEPARATOR.toInt() ||
+                    type == Character.PARAGRAPH_SEPARATOR.toInt()
+                ) {
+                    removed++
+                } else {
+                    sb.append(ch)
+                }
+            }
+            var s = sb.toString()
+            while (s.length >= 2 && (s.first() == '"' || s.first() == '\'' || s.first() == '`') && s.last() == s.first()) {
+                s = s.substring(1, s.length - 1)
+                removed += 2
+            }
+            val prefixes = listOf("Bearer", "GEMINI_API_KEY=", "GOOGLE_API_KEY=", "OPENAI_API_KEY=", "API_KEY=", "KEY=")
+            for (p in prefixes) {
+                if (s.startsWith(p)) {
+                    s = s.removePrefix(p)
+                    removed += p.length
+                    break
+                }
+            }
+            s = s.trim('"', '\'', '`')
+            val ascii = s.filter { it.code in 33..126 }
+            removed += s.length - ascii.length
+            return ascii to removed
+        }
+
         private const val PREFS_NAME = "RentoolLocalizationPrefs"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_MODEL = "gemini_model"
+        private const val KEY_PROVIDER = "api_provider"
+        private const val KEY_CUSTOM_BASE_URL = "custom_api_base_url"
         private const val KEY_BATCH_SIZE = "batch_size"
         private const val KEY_DELAY_MS = "request_delay_ms"
         private const val KEY_RETRIES = "max_retries"
@@ -88,8 +146,10 @@ data class LocalizationSettings(
         fun load(context: Context): LocalizationSettings {
             val p = prefs(context)
             return LocalizationSettings(
-                geminiApiKey = p.getString(KEY_API_KEY, "") ?: "",
+                geminiApiKey = sanitizeApiKey(p.getString(KEY_API_KEY, "") ?: "").first,
                 geminiModel = p.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL,
+                apiProvider = ApiProvider.fromString(p.getString(KEY_PROVIDER, ApiProvider.AUTO.name)),
+                customApiBaseUrl = p.getString(KEY_CUSTOM_BASE_URL, "") ?: "",
                 batchSize = p.getInt(KEY_BATCH_SIZE, 30).coerceIn(5, 80),
                 requestDelayMs = p.getInt(KEY_DELAY_MS, 350).coerceIn(0, 5000),
                 maxRetries = p.getInt(KEY_RETRIES, 4).coerceIn(1, 10),
@@ -119,9 +179,12 @@ data class LocalizationSettings(
     }
 
     fun save(context: Context) {
+        val cleanedKey = sanitizeApiKey(geminiApiKey).first
         prefs(context).edit().apply {
-            putString(KEY_API_KEY, geminiApiKey.trim())
+            putString(KEY_API_KEY, cleanedKey)
             putString(KEY_MODEL, geminiModel.trim().ifEmpty { DEFAULT_MODEL })
+            putString(KEY_PROVIDER, apiProvider.name)
+            putString(KEY_CUSTOM_BASE_URL, customApiBaseUrl.trim())
             putInt(KEY_BATCH_SIZE, batchSize.coerceIn(5, 80))
             putInt(KEY_DELAY_MS, requestDelayMs.coerceIn(0, 5000))
             putInt(KEY_RETRIES, maxRetries.coerceIn(1, 10))

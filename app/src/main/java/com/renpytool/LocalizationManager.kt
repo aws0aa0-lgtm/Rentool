@@ -315,6 +315,8 @@ class LocalizationManager(private val context: Context) {
                 settings.removeStaleRpyc,
                 settings.skipTranslation,
                 detectedApkVersion,
+                settings.apiProvider.pyValue,
+                settings.customApiBaseUrl,
             )
 
             val parsed = parsePythonResult(pyResult, outputApk.absolutePath)
@@ -453,6 +455,9 @@ class LocalizationManager(private val context: Context) {
                 settings.backupOriginals,
                 settings.removeStaleRpyc,
                 settings.skipTranslation,
+                null,
+                settings.apiProvider.pyValue,
+                settings.customApiBaseUrl,
             )
 
             parsePythonResult(pyResult, gameDir.absolutePath)

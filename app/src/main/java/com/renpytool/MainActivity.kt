@@ -922,8 +922,8 @@ class MainActivity : ComponentActivity() {
                     isApk = isApk,
                     cachedCheckpointLines = cachedLines,
                     initialSettings = settings,
-                    onTestConnection = { apiKey, model, callback ->
-                        viewModel.testGeminiConnection(apiKey, model, callback)
+                    onTestConnection = { apiKey, model, provider, baseUrl, callback ->
+                        viewModel.testGeminiConnection(apiKey, model, provider, baseUrl, callback)
                     },
                     onConfirm = { newSettings ->
                         newSettings.save(this@MainActivity)

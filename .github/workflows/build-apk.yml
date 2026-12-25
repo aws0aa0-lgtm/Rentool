@@ -54,7 +54,7 @@ jobs:
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="Rentool-aligned.apk"
           KEYSTORE="rentool-ci.jks"
-          FINAL="Rentool-Arabic-v1.7.4.apk"
+          FINAL="Rentool-Arabic-v1.7.5.apk"
 
           keytool -genkeypair -v \
             -keystore "$KEYSTORE" \
@@ -85,20 +85,24 @@ jobs:
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rentool-Arabic-v1.7.4-apk
-          path: Rentool-Arabic-v1.7.4.apk
+          name: Rentool-Arabic-v1.7.5-apk
+          path: Rentool-Arabic-v1.7.5.apk
           retention-days: 90
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.7.4-arabic"
+          TAG="v1.7.5-arabic"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Rentool-Arabic-v1.7.4.apk --clobber
+            gh release upload "$TAG" Rentool-Arabic-v1.7.5.apk --clobber
           else
-            gh release create "$TAG" Rentool-Arabic-v1.7.4.apk \
+            gh release create "$TAG" Rentool-Arabic-v1.7.5.apk \
               --target "${{ github.sha }}" \
-              --title "Rentool Arabic Localizer v1.7.4" \
-              --notes "تطبيق Rentool v1.7.4 لتعريب ألعاب Ren'Py بصيغة APK بالكامل: اختيار APK مباشرة ← فك أصول game/ فقط ← كشف إصدار Ren'Py من المحرك ← فك RPA/ARC ومفاتيح مخصصة ← تفكيك RPYC ← ترجمة Gemini AI مع SQLite checkpoint ← حذف كاش bytecode القديم ← حقن الخط العربي وRTL/Reshaping ← إعادة حزم ومحاذاة 16KB وتوقيع v3 ← أزرار تثبيت ومشاركة الـ APK المترجم مباشرة!"
+              --title "Rentool Arabic Localizer v1.7.5" \
+              --notes "إصلاحات مهمة في v1.7.5:
+- تنظيف تلقائي لمفتاح الـ API من الرموز الخفية وعلامات اتجاه النص (BiDi/LRM/RLM/ZWSP/BOM/Quotes/Bearer) التي تسبب API_KEY_INVALID على لوحات المفاتيح العربية.
+- استخدام ترويسة x-goog-api-key الرسمية مع Gemini وتخطي أجزاء التفكير (thought) في Gemini 2.5.
+- دعم تلقائي ويدوي لعدة مزودين: Google Gemini وOpenRouter وOpenAI وGroq وDeepSeek أو أي Base URL مخصص.
+- إصلاح عرض النص المعكوس (RTL) في حقول المفتاح والموديل والشرائح ورسائل الخطأ مع معاينة مقنّعة لطول وبادئة المفتاح."
           fi

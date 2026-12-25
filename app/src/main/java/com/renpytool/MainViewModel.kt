@@ -697,12 +697,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testGeminiConnection(
         apiKey: String,
         model: String,
+        provider: String = "auto",
+        apiBase: String = "",
         onResult: (Boolean, String) -> Unit
     ) {
         viewModelScope.launch {
             val (ok, msg) = withContext(Dispatchers.IO) {
                 try {
-                    val res = localizerModule.callAttr("test_gemini_connection", apiKey, model)
+                    val res = localizerModule.callAttr("test_gemini_connection", apiKey, model, provider, apiBase)
                     val success = res?.callAttr("get", "success", false)?.toJava(Boolean::class.java) ?: false
                     val message = res?.callAttr("get", "message", "")?.toString() ?: "No response"
                     success to message
