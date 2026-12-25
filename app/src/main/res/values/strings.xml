@@ -13,5 +13,5 @@
     <string name="create_icon">Create RPA archive</string>
     <string name="decompile_icon">Decompile RPYC files</string>
     <string name="edit_icon">Edit RPY files</string>
-    <string name="compress_icon">Compress files</string>
+    <string name="localize_icon">Localize game to Arabic</string>
 </resources>

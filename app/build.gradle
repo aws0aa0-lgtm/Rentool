@@ -30,10 +30,8 @@ android {
         }
 
         python {
-            // Use Python 3.8 for best Chaquopy compatibility
-            version "3.8"
-
-            // No longer need Pillow - using native Android Bitmap APIs for image compression
+            // Use Python 3.10 (Chaquopy 17+ default) for full Ren'Py 8.x pickle & unrpyc compatibility
+            version "3.10"
         }
     }
 
@@ -117,12 +115,7 @@ dependencies {
     implementation 'io.github.rosemoe:editor'
     implementation 'io.github.rosemoe:language-textmate'
 
-    // FFmpeg-Kit for audio/video compression (local AAR)
-    implementation files('libs/ffmpeg-kit-full-6.0-2.LTS.aar')
-    // FFmpeg-Kit dependencies
-    implementation 'com.arthenica:smart-exception-java:0.2.1'
-
-    // APK signing for APK compression feature
+    // APK signing for APK localization & repacking
     implementation 'com.android.tools.build:apksig:8.2.0'
 
     // BouncyCastle for generating self-signed certificates

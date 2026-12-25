@@ -26,6 +26,8 @@ class SettingsActivity : ComponentActivity() {
 
     private lateinit var keystoreImportPickerLauncher: ActivityResultLauncher<Intent>
     private lateinit var keystoreExportDirPickerLauncher: ActivityResultLauncher<Intent>
+    private lateinit var fontPickerLauncher: ActivityResultLauncher<Intent>
+    private var settingsRefreshTrigger = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,8 +62,22 @@ class SettingsActivity : ComponentActivity() {
             if (result.resultCode == RESULT_OK && result.data != null) {
                 val exportPath = result.data?.getStringExtra(FilePickerActivity.EXTRA_SELECTED_PATH)
                 exportPath?.let { path ->
-                    // Export all keystores
                     handleExportAllKeystores(File(path))
+                }
+            }
+        }
+
+        // Custom Arabic font picker (.ttf / .otf)
+        fontPickerLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            if (result.resultCode == RESULT_OK && result.data != null) {
+                val fontPath = result.data?.getStringExtra(FilePickerActivity.EXTRA_SELECTED_PATH)
+                if (!fontPath.isNullOrEmpty()) {
+                    val current = LocalizationSettings.load(this)
+                    current.copy(customFontPath = fontPath).save(this)
+                    settingsRefreshTrigger.value++
+                    Toast.makeText(this, "Selected font: ${File(fontPath).name}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -71,11 +87,25 @@ class SettingsActivity : ComponentActivity() {
         setContent {
             // Observe theme mode reactively
             val themeMode by viewModel.themeMode.collectAsState()
+            val refresh by settingsRefreshTrigger
 
             // Read decompile dialog preference
             val prefs = getSharedPreferences("RentoolPrefs", MODE_PRIVATE)
             var showDecompileDialog by remember {
                 mutableStateOf(!prefs.getBoolean("dont_show_decompile_dialog", false))
+            }
+
+            val locSettings = remember(refresh) { LocalizationSettings.load(this) }
+            val geminiSummary = if (locSettings.geminiApiKey.isNotBlank()) {
+                "${locSettings.geminiModel} (API key saved)"
+            } else {
+                "${locSettings.geminiModel} (no API key set)"
+            }
+            val rpaKeySummary = locSettings.customRpaKey.ifBlank { "Auto-detect from archive header" }
+            val fontSummary = if (locSettings.customFontPath.isNotBlank()) {
+                File(locSettings.customFontPath).name
+            } else {
+                "Bundled Noto Sans Arabic"
             }
 
             RenpytoolTheme(
@@ -103,10 +133,94 @@ class SettingsActivity : ComponentActivity() {
                     onShowDecompileDialogChange = { show ->
                         showDecompileDialog = show
                         prefs.edit().putBoolean("dont_show_decompile_dialog", !show).apply()
-                    }
+                    },
+                    geminiModelSummary = geminiSummary,
+                    customRpaKeySummary = rpaKeySummary,
+                    customFontSummary = fontSummary,
+                    onEditGeminiSettings = { showGeminiSettingsDialog() },
+                    onEditCustomRpaKey = { showCustomRpaKeyDialog() },
+                    onPickCustomFont = { launchFontPicker() },
+                    onResetBundledFont = {
+                        LocalizationSettings.load(this).copy(customFontPath = "").save(this)
+                        settingsRefreshTrigger.value++
+                        Toast.makeText(this, "Reset to bundled Noto Sans Arabic", Toast.LENGTH_SHORT).show()
+                    },
                 )
             }
         }
+    }
+
+    private fun launchFontPicker() {
+        val intent = Intent(this, FilePickerActivity::class.java).apply {
+            putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_FILE)
+            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, ".ttf|.otf")
+            putExtra(FilePickerActivity.EXTRA_TITLE, "Select Arabic Font (.ttf/.otf)")
+        }
+        fontPickerLauncher.launch(intent)
+    }
+
+    private fun showGeminiSettingsDialog() {
+        val current = LocalizationSettings.load(this)
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(50, 20, 50, 20)
+        }
+        val keyInput = TextInputEditText(this).apply {
+            hint = "Gemini API Key (AIza...)"
+            setText(current.geminiApiKey)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val modelInput = TextInputEditText(this).apply {
+            hint = "Model (e.g. gemini-2.5-flash)"
+            setText(current.geminiModel)
+        }
+        layout.addView(keyInput)
+        layout.addView(modelInput)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Gemini AI Settings")
+            .setMessage("Saved locally for Ren'Py Arabic translation.")
+            .setView(layout)
+            .setPositiveButton("Save") { _, _ ->
+                val newKey = keyInput.text?.toString()?.trim() ?: ""
+                val newModel = modelInput.text?.toString()?.trim().orEmpty().ifEmpty {
+                    LocalizationSettings.DEFAULT_MODEL
+                }
+                current.copy(geminiApiKey = newKey, geminiModel = newModel).save(this)
+                settingsRefreshTrigger.value++
+                Toast.makeText(this, "Gemini settings saved", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showCustomRpaKeyDialog() {
+        val currentKey = LocalizationSettings.getCustomRpaKey(this)
+        val keyInput = TextInputEditText(this).apply {
+            hint = "Hex key (e.g. 0xDEADBEEF) or empty for auto"
+            setText(currentKey)
+        }
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(50, 20, 50, 20)
+            addView(keyInput)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Custom RPA Hex Key")
+            .setMessage("Leave empty to auto-detect from archive header.")
+            .setView(layout)
+            .setPositiveButton("Save") { _, _ ->
+                val newKey = keyInput.text?.toString()?.trim() ?: ""
+                LocalizationSettings.saveCustomRpaKey(this, newKey)
+                settingsRefreshTrigger.value++
+                Toast.makeText(
+                    this,
+                    if (newKey.isEmpty()) "RPA key set to auto-detect" else "Saved custom RPA key: $newKey",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun launchKeystoreImportPicker() {

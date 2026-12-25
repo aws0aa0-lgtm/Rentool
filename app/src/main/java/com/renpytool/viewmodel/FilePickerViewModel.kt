@@ -92,19 +92,20 @@ class FilePickerViewModel(application: Application) : AndroidViewModel(applicati
                 // Apply file filter if in FILE mode (case-insensitive)
                 val state = _uiState.value
 
-                // Special handling for compress mode - show directories AND .apk files
+                // Special handling for localize mode - show directories AND .apk files
                 if (state.mode == FilePickerUiState.MODE_DIRECTORY &&
-                    state.fileFilter == "compress_source" &&
+                    state.fileFilter == "localize_source" &&
                     !file.isDirectory) {
-                    // In compress mode, only show .apk files (skip other files)
                     if (!file.name.lowercase().endsWith(".apk")) {
                         continue
                     }
                 } else if (state.mode == FilePickerUiState.MODE_FILE &&
                     !file.isDirectory &&
                     state.fileFilter != null) {
-                    // Normal file filtering
-                    if (!file.name.lowercase().endsWith(state.fileFilter.lowercase())) {
+                    // Support pipe-separated multi-extension filters (e.g. ".rpa|.arc", ".ttf|.otf")
+                    val allowed = state.fileFilter.split("|").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                    val fname = file.name.lowercase()
+                    if (allowed.isNotEmpty() && allowed.none { fname.endsWith(it) }) {
                         continue
                     }
                 }

@@ -7,7 +7,16 @@ import os
 import sys
 import json
 import time
-from rpatool import RenPyArchive
+from rpatool import RenPyArchive, parse_key
+
+
+def _safe_extract_path(output_dir, rel_name):
+    """Resolve extraction path safely within output_dir (prevents ZipSlip/path traversal)."""
+    base = os.path.abspath(output_dir)
+    target = os.path.abspath(os.path.join(base, rel_name.replace('\\', '/')))
+    if not (target == base or target.startswith(base + os.sep)):
+        raise ValueError('Unsafe archive entry path: {}'.format(rel_name))
+    return target
 
 
 def _write_progress(progress_file, data):
@@ -21,19 +30,20 @@ def _write_progress(progress_file, data):
         pass  # Fail silently - don't crash if progress file write fails
 
 
-def get_extraction_info(rpa_file_path):
+def get_extraction_info(rpa_file_path, custom_key=None):
     """
     Get information about an RPA/ARC archive before extraction
 
     Args:
         rpa_file_path: Path to the .rpa or .arc file
+        custom_key: Optional custom hex/int obfuscation key override
 
     Returns:
-        dict with 'success' (bool), 'total_size' (int), 'file_count' (int), 'message' (str)
+        dict with 'success' (bool), 'total_size' (int), 'file_count' (int), 'message' (str), 'version' (str), 'key' (str)
     """
     try:
         # Load the archive
-        archive = RenPyArchive(rpa_file_path, verbose=False)
+        archive = RenPyArchive(rpa_file_path, verbose=False, key_override=custom_key)
 
         # Get file count
         files = archive.list()
@@ -41,12 +51,16 @@ def get_extraction_info(rpa_file_path):
 
         # Get total extracted size
         total_size = archive.get_total_size()
+        detected_key = '0x{:X}'.format(archive.detected_key) if archive.detected_key is not None else ''
 
         return dict(
             success=True,
             total_size=int(total_size),
             file_count=int(file_count),
-            message=str('Archive contains {} files, total extracted size: {} bytes'.format(file_count, total_size))
+            version=str(archive.version),
+            key=detected_key,
+            message=str('Archive v{} contains {} files, total extracted size: {} bytes'.format(
+                archive.version, file_count, total_size))
         )
 
     except Exception as e:
@@ -54,11 +68,13 @@ def get_extraction_info(rpa_file_path):
             success=False,
             total_size=0,
             file_count=0,
+            version=str('unknown'),
+            key='',
             message=str('Error reading archive: {}'.format(str(e)))
         )
 
 
-def extract_rpa(rpa_file_path, output_dir, progress_file=None, batch_index=0, batch_total=0, batch_filename=''):
+def extract_rpa(rpa_file_path, output_dir, progress_file=None, batch_index=0, batch_total=0, batch_filename='', custom_key=None):
     """
     Extract all files from an RPA archive
 
@@ -69,6 +85,7 @@ def extract_rpa(rpa_file_path, output_dir, progress_file=None, batch_index=0, ba
         batch_index: Current file index in batch (0 = no batch)
         batch_total: Total files in batch (0 = no batch)
         batch_filename: Name of current file being processed
+        custom_key: Optional custom hex/int obfuscation key override
 
     Returns:
         dict with 'success' (bool), 'message' (str), and 'files' (list)
@@ -77,7 +94,7 @@ def extract_rpa(rpa_file_path, output_dir, progress_file=None, batch_index=0, ba
 
     try:
         # Load the archive
-        archive = RenPyArchive(rpa_file_path, verbose=False)
+        archive = RenPyArchive(rpa_file_path, verbose=False, key_override=custom_key)
 
         # Get list of files
         files = archive.list()
@@ -109,8 +126,8 @@ def extract_rpa(rpa_file_path, output_dir, progress_file=None, batch_index=0, ba
             try:
                 contents = archive.read(filename)
 
-                # Create subdirectories if needed
-                output_path = os.path.join(output_dir, filename)
+                # Create subdirectories safely
+                output_path = _safe_extract_path(output_dir, filename)
                 output_file_dir = os.path.dirname(output_path)
                 if output_file_dir and not os.path.exists(output_file_dir):
                     os.makedirs(output_file_dir)
@@ -357,18 +374,19 @@ def create_rpa(source_dir, output_rpa_path, version=3, key=0xDEADBEEF, progress_
         )
 
 
-def list_rpa_files(rpa_file_path):
+def list_rpa_files(rpa_file_path, custom_key=None):
     """
     List all files in an RPA archive
 
     Args:
         rpa_file_path: Path to the .rpa file
+        custom_key: Optional custom hex/int obfuscation key override
 
     Returns:
         dict with 'success' (bool), 'message' (str), 'files' (list), and 'version' (str)
     """
     try:
-        archive = RenPyArchive(rpa_file_path, verbose=False)
+        archive = RenPyArchive(rpa_file_path, verbose=False, key_override=custom_key)
         files = archive.list()
         files.sort()
 

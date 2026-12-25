@@ -34,9 +34,9 @@ import com.google.android.material.textfield.TextInputEditText
 import com.renpytool.keystore.KeystoreInfo
 import com.renpytool.keystore.KeystoreManager
 import com.renpytool.keystore.SigningOption
-import com.renpytool.ui.CompressionSettingsDialog
 import com.renpytool.ui.DecompileOptionsDialogContent
 import com.renpytool.ui.KeystoreSelectionDialog
+import com.renpytool.ui.LocalizationDialog
 import com.renpytool.ui.MainScreenContent
 import com.renpytool.ui.RandomKeyWarningDialog
 import com.renpytool.ui.theme.RenpytoolTheme
@@ -58,8 +58,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var extractDirPickerLauncher: ActivityResultLauncher<Intent>
     private lateinit var createSourcePickerLauncher: ActivityResultLauncher<Intent>
     private lateinit var decompileDirPickerLauncher: ActivityResultLauncher<Intent>
-    private lateinit var compressSourcePickerLauncher: ActivityResultLauncher<Intent>
-    private lateinit var compressOutputPickerLauncher: ActivityResultLauncher<Intent>
+    private lateinit var localizeSourcePickerLauncher: ActivityResultLauncher<Intent>
     private lateinit var keystoreImportPickerLauncher: ActivityResultLauncher<Intent>
     private lateinit var keystoreExportPickerLauncher: ActivityResultLauncher<Intent>
 
@@ -71,13 +70,12 @@ class MainActivity : ComponentActivity() {
     private var selectedRpaPaths: ArrayList<String>? = null  // For batch extraction
     private var selectedSourcePath: String? = null
     private var selectedSourcePaths: ArrayList<String>? = null  // For batch creation
-    private var selectedCompressSourcePath: String? = null
-    private var selectedCompressOutputPath: String? = null
+    private var selectedLocalizeSourcePath: String? = null
+    private var selectedLocalizeOutputPath: String? = null
 
     // Keystore management state
     private var selectedSigningOption: SigningOption? = null
     private var pendingKeystoreExport: KeystoreInfo? = null
-    private var pendingCompressionSettings: CompressionSettings? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,7 +127,7 @@ class MainActivity : ComponentActivity() {
         val createStatus by viewModel.createStatus.collectAsState()
         val decompileStatus by viewModel.decompileStatus.collectAsState()
         val editStatus by viewModel.editStatus.collectAsState()
-        val compressStatus by viewModel.compressStatus.collectAsState()
+        val localizeStatus by viewModel.localizeStatus.collectAsState()
         val cardsEnabled by viewModel.cardsEnabled.collectAsState()
 
         MainScreenContent(
@@ -137,13 +135,13 @@ class MainActivity : ComponentActivity() {
             createStatus = createStatus,
             decompileStatus = decompileStatus,
             editStatus = editStatus,
-            compressStatus = compressStatus,
+            localizeStatus = localizeStatus,
             cardsEnabled = cardsEnabled,
             onExtractClick = { startExtractFlow() },
             onCreateClick = { startCreateFlow() },
             onDecompileClick = { startDecompileFlow() },
             onEditClick = { startEditRpyFlow() },
-            onCompressClick = { startCompressFlow() },
+            onLocalizeClick = { startLocalizeFlow() },
             onSettingsClick = { startSettingsActivity() },
             modifier = Modifier.fillMaxSize()
         )
@@ -362,41 +360,25 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Compress: Pick source directory
-        compressSourcePickerLauncher = registerForActivityResult(
+        // Localize: Pick game folder or Ren'Py APK
+        localizeSourcePickerLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
             if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                selectedCompressSourcePath = result.data?.getStringExtra(FilePickerActivity.EXTRA_SELECTED_PATH)
+                selectedLocalizeSourcePath = result.data?.getStringExtra(FilePickerActivity.EXTRA_SELECTED_PATH)
 
-                // If APK file selected, set output to "{name}-compressed.apk" in parent directory
-                // If directory selected, use same folder (overwrite originals)
-                selectedCompressOutputPath = selectedCompressSourcePath?.let { sourcePath ->
+                // If APK selected, output to "{name}-arabic.apk" in parent directory
+                // If folder selected, localize folder directly (with optional backup)
+                selectedLocalizeOutputPath = selectedLocalizeSourcePath?.let { sourcePath ->
                     val sourceFile = File(sourcePath)
                     if (sourceFile.isFile && sourceFile.name.lowercase().endsWith(".apk")) {
-                        // APK file: output in parent directory with "-compressed" suffix
-                        val nameWithoutExt = sourceFile.nameWithoutExtension
-                        val parentDir = sourceFile.parentFile
-                        File(parentDir, "$nameWithoutExt-compressed.apk").absolutePath
+                        File(sourceFile.parentFile, "${sourceFile.nameWithoutExtension}-arabic.apk").absolutePath
                     } else {
-                        // Directory: use same location
                         sourcePath
                     }
                 }
 
-                // Show compression settings dialog
-                showCompressionSettingsDialog()
-            }
-        }
-
-        // Compress: Pick output directory
-        compressOutputPickerLauncher = registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                selectedCompressOutputPath = result.data?.getStringExtra(FilePickerActivity.EXTRA_SELECTED_PATH)
-                // Show compression settings dialog
-                showCompressionSettingsDialog()
+                showLocalizationDialog()
             }
         }
 
@@ -446,11 +428,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startExtractFlow() {
-        // Launch file picker for RPA file
+        // Launch file picker for RPA or ARC archive
         val intent = Intent(this, FilePickerActivity::class.java).apply {
             putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_FILE)
-            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, ".rpa")
-            putExtra(FilePickerActivity.EXTRA_TITLE, "Select RPA File")
+            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, ".rpa|.arc")
+            putExtra(FilePickerActivity.EXTRA_TITLE, "Select RPA / ARC File")
         }
         extractRpaPickerLauncher.launch(intent)
     }
@@ -630,7 +612,8 @@ class MainActivity : ComponentActivity() {
                 // Get archive info from Python
                 val python = Python.getInstance()
                 val rpaModule = python.getModule("rpa_wrapper")
-                val result = rpaModule.callAttr("get_extraction_info", rpaPath)
+                val customKey = LocalizationSettings.getCustomRpaKey(this@MainActivity).ifEmpty { null }
+                val result = rpaModule.callAttr("get_extraction_info", rpaPath, customKey)
 
                 val success = result.callAttr("__getitem__", "success").toBoolean()
                 if (!success) {
@@ -794,43 +777,32 @@ class MainActivity : ComponentActivity() {
         startActivity(intent)
     }
 
-    private fun startCompressFlow() {
-        // Launch file picker for game directory or APK file
+    private fun startLocalizeFlow() {
         val intent = Intent(this, FilePickerActivity::class.java).apply {
             putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_DIRECTORY)
-            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, "compress_source")
+            putExtra(FilePickerActivity.EXTRA_FILE_FILTER, "localize_source")
             putExtra(FilePickerActivity.EXTRA_TITLE, "Select Game Folder or APK")
         }
-        compressSourcePickerLauncher.launch(intent)
+        localizeSourcePickerLauncher.launch(intent)
     }
 
-    private fun launchCompressOutputPicker() {
-        val intent = Intent(this, FilePickerActivity::class.java).apply {
-            putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_DIRECTORY)
-            putExtra(FilePickerActivity.EXTRA_TITLE, "Select Output Folder")
-        }
-        compressOutputPickerLauncher.launch(intent)
-    }
-
-    private fun showCompressionSettingsDialog() {
-        val sourcePath = selectedCompressSourcePath
-        val outputPath = selectedCompressOutputPath
+    private fun showLocalizationDialog() {
+        val sourcePath = selectedLocalizeSourcePath
+        val outputPath = selectedLocalizeOutputPath
 
         if (sourcePath == null || outputPath == null) {
             Toast.makeText(this, "Error: Missing source or output path", Toast.LENGTH_SHORT).show()
             return
         }
 
-        // Check if source is an APK file
         val sourceFile = File(sourcePath)
         val isApk = sourceFile.isFile && sourceFile.name.lowercase().endsWith(".apk")
 
         if (isApk) {
-            // Show keystore selection dialog first for APKs
+            // Reuse existing keystore selection flow for signing localized APKs
             showKeystoreSelectionDialog()
         } else {
-            // Show compression settings directly for directories
-            showCompressionSettingsDialogInternal(null)
+            showLocalizationDialogInternal(null)
         }
     }
 
@@ -858,16 +830,14 @@ class MainActivity : ComponentActivity() {
                         if (signingOption is SigningOption.RandomKey) {
                             showRandomKeyWarningDialog()
                         } else {
-                            // Proceed to compression settings
-                            showCompressionSettingsDialogInternal(signingOption)
+                            // Proceed to localization settings dialog
+                            showLocalizationDialogInternal(signingOption)
                         }
                     },
                     onDismiss = {
-                        // User cancelled, reset to main UI
                         setupMainUI()
                     },
                     onImportKeystore = {
-                        // Launch file picker for .bks file
                         val intent = Intent(this, FilePickerActivity::class.java).apply {
                             putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_FILE)
                             putExtra(FilePickerActivity.EXTRA_FILE_FILTER, ".bks")
@@ -877,7 +847,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onExportKeystore = { keystoreInfo ->
                         pendingKeystoreExport = keystoreInfo
-                        // Launch directory picker for export location
                         val intent = Intent(this, FilePickerActivity::class.java).apply {
                             putExtra(FilePickerActivity.EXTRA_MODE, FilePickerActivity.MODE_DIRECTORY)
                             putExtra(FilePickerActivity.EXTRA_TITLE, "Select Export Location")
@@ -893,7 +862,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showRandomKeyWarningDialog() {
-        // Set transparent window background for proper theming
         window.setBackgroundDrawableResource(android.R.color.transparent)
 
         setContent {
@@ -906,11 +874,9 @@ class MainActivity : ComponentActivity() {
             ) {
                 RandomKeyWarningDialog(
                     onContinue = {
-                        // User confirmed, proceed to compression settings
-                        showCompressionSettingsDialogInternal(selectedSigningOption)
+                        showLocalizationDialogInternal(selectedSigningOption)
                     },
                     onGoBack = {
-                        // Go back to keystore selection
                         showKeystoreSelectionDialog()
                     }
                 )
@@ -918,22 +884,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showCompressionSettingsDialogInternal(signingOption: SigningOption?) {
-        val sourcePath = selectedCompressSourcePath
-        val outputPath = selectedCompressOutputPath
+    private fun showLocalizationDialogInternal(signingOption: SigningOption?) {
+        val sourcePath = selectedLocalizeSourcePath
+        val outputPath = selectedLocalizeOutputPath
 
         if (sourcePath == null || outputPath == null) {
             Toast.makeText(this, "Error: Missing source or output path", Toast.LENGTH_SHORT).show()
             return
         }
 
-        // Load saved settings
-        val settings = CompressionSettings.load(this)
+        val sourceFile = File(sourcePath)
+        val isApk = sourceFile.isFile && sourceFile.name.lowercase().endsWith(".apk")
+        val settings = LocalizationSettings.load(this)
+        val cachedLines = viewModel.getCheckpointCount(sourcePath)
 
-        // Set transparent window background for proper theming
         window.setBackgroundDrawableResource(android.R.color.transparent)
 
-        // Show settings dialog using Compose
         setContent {
             RenpytoolTheme(
                 darkTheme = when (viewModel.themeMode.value) {
@@ -942,22 +908,24 @@ class MainActivity : ComponentActivity() {
                     MainViewModel.ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 }
             ) {
-                CompressionSettingsDialog(
+                LocalizationDialog(
+                    sourceName = sourceFile.name,
+                    isApk = isApk,
+                    cachedCheckpointLines = cachedLines,
                     initialSettings = settings,
+                    onTestConnection = { apiKey, model, callback ->
+                        viewModel.testGeminiConnection(apiKey, model, callback)
+                    },
                     onConfirm = { newSettings ->
-                        // Save settings
                         newSettings.save(this@MainActivity)
-                        // Start compression
                         val intent = Intent(this@MainActivity, ProgressActivity::class.java).apply {
-                            putExtra("OPERATION_TYPE", "compress")
+                            putExtra("OPERATION_TYPE", if (isApk) "localize_apk" else "localize_game")
                         }
                         startActivity(intent)
-                        viewModel.performCompression(sourcePath, outputPath, newSettings, signingOption)
-                        // Reset to main UI
+                        viewModel.performLocalization(sourcePath, outputPath, newSettings, signingOption)
                         setupMainUI()
                     },
                     onDismiss = {
-                        // User cancelled, reset to main UI
                         setupMainUI()
                     }
                 )

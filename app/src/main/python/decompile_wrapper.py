@@ -124,6 +124,7 @@ def decompile_directory(source_dir, progress_file=None, try_harder=False):
 
         # Decompile each file
         stats = {'success': 0, 'skipped': 0, 'failed': 0}
+        errors = []
 
         for idx, rpyc_file in enumerate(rpyc_files):
             context = Context()
@@ -163,9 +164,14 @@ def decompile_directory(source_dir, progress_file=None, try_harder=False):
                     stats['skipped'] += 1
                 else:
                     stats['failed'] += 1
+                    if len(errors) < 10:
+                        detail = str(context.error or context.state)
+                        errors.append('{}: {}'.format(rpyc_file.name, detail))
 
             except Exception as e:
                 stats['failed'] += 1
+                if len(errors) < 10:
+                    errors.append('{}: {}'.format(rpyc_file.name, str(e)))
                 # Continue with next file even if one fails
 
         # Mark decompilation as completed
@@ -182,6 +188,7 @@ def decompile_directory(source_dir, progress_file=None, try_harder=False):
             })
 
         stats['total'] = total_files
+        stats['errors'] = errors
 
         message = str('Decompiled {} files ({} successful, {} skipped, {} failed)'.format(
             total_files,

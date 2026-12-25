@@ -54,88 +54,160 @@ elif sys.version_info[0] == 2:
     def _unpickle(data):
         return pickle.loads(data)
 
+def parse_key(value):
+    """Parse an RPA obfuscation key from int, hex string ('0xDEADBEEF' or 'DEADBEEF'), or None."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    s = str(value).strip()
+    if not s:
+        return None
+    if s.lower().startswith('0x'):
+        return int(s, 16)
+    # Try hex first (standard RPA keys are hex), fallback to decimal
+    try:
+        return int(s, 16)
+    except ValueError:
+        return int(s, 10)
+
+
 class RenPyArchive:
-    file = None
-    handle = None
-
-    files = {}
-    indexes = {}
-
-    version = None
-    padlength = 0
-    key = None
-    verbose = False
-
     RPA2_MAGIC = 'RPA-2.0 '
     RPA3_MAGIC = 'RPA-3.0 '
     RPA3_2_MAGIC = 'RPA-3.2 '
+    RPA4_MAGIC = 'RPA-4.0 '
 
     # For backward compatibility, otherwise Python3-packed archives won't be read by Python2
     PICKLE_PROTOCOL = 2
 
-    def __init__(self, file = None, version = 3, padlength = 0, key = 0xDEADBEEF, verbose = False):
+    def __init__(self, file = None, version = 3, padlength = 0, key = 0xDEADBEEF, verbose = False, key_override = None):
+        self.file = None
+        self.handle = None
+        self.files = {}
+        self.indexes = {}
+        self.version = None
         self.padlength = padlength
-        self.key = key
+        parsed_key = parse_key(key)
+        self.key = 0xDEADBEEF if parsed_key is None else parsed_key
+        self.key_override = parse_key(key_override)
         self.verbose = verbose
+        self.detected_key = None
 
         if file is not None:
-            self.load(file)
+            self.load(file, key_override=self.key_override)
         else:
             self.version = version
 
     def __del__(self):
         if self.handle is not None:
-            self.handle.close()
+            try:
+                self.handle.close()
+            except Exception:
+                pass
 
     # Determine archive version.
     def get_version(self):
         self.handle.seek(0)
-        magic = self.handle.readline().decode('utf-8')
+        raw_line = self.handle.readline()
+        try:
+            magic = raw_line.decode('utf-8', errors='replace').lstrip('\ufeff')
+        except Exception:
+            magic = ''
 
-        if magic.startswith(self.RPA3_2_MAGIC):
+        if magic.startswith(self.RPA4_MAGIC):
+            return 4
+        elif magic.startswith(self.RPA3_2_MAGIC):
             return 3.2
         elif magic.startswith(self.RPA3_MAGIC):
             return 3
         elif magic.startswith(self.RPA2_MAGIC):
             return 2
-        elif self.file.lower().endswith('.rpi'):
+        elif self.file and self.file.lower().endswith('.rpi'):
             return 1
 
         raise ValueError('the given file is not a valid Ren\'Py archive, or an unsupported version')
 
+    def _deobfuscate_indexes(self, raw_indexes, key, file_size):
+        indexes = {}
+        for name in raw_indexes.keys():
+            entries = []
+            for entry in raw_indexes[name]:
+                if len(entry) == 2:
+                    off, length = entry[0] ^ key, entry[1] ^ key
+                    if off < 0 or length < 0 or off + length > file_size:
+                        raise ValueError('invalid index entry bounds for key 0x{:X}'.format(key))
+                    entries.append((off, length))
+                else:
+                    off, length, prefix = entry[0] ^ key, entry[1] ^ key, entry[2]
+                    prefix_len = len(prefix) if prefix else 0
+                    if off < 0 or length < 0 or off + max(0, length - prefix_len) > file_size:
+                        raise ValueError('invalid index entry bounds for key 0x{:X}'.format(key))
+                    entries.append((off, length, prefix))
+            indexes[name] = entries
+        return indexes
+
     # Extract file indexes from opened archive.
     def extract_indexes(self):
+        self.handle.seek(0, os.SEEK_END)
+        file_size = self.handle.tell()
         self.handle.seek(0)
         indexes = None
 
-        if self.version in [2, 3, 3.2]:
+        if self.version in [2, 3, 3.2, 4]:
             # Fetch metadata.
-            metadata = self.handle.readline()
+            metadata = self.handle.readline().lstrip(b'\xef\xbb\xbf')
             vals = metadata.split()
             offset = int(vals[1], 16)
-            if self.version == 3:
-                self.key = 0
+            header_key = None
+            if self.version in [3, 4]:
+                header_key = 0
                 for subkey in vals[2:]:
-                    self.key ^= int(subkey, 16)
+                    try:
+                        header_key ^= int(subkey, 16)
+                    except ValueError:
+                        pass
             elif self.version == 3.2:
-                self.key = 0
+                header_key = 0
                 for subkey in vals[3:]:
-                    self.key ^= int(subkey, 16)
+                    try:
+                        header_key ^= int(subkey, 16)
+                    except ValueError:
+                        pass
 
             # Load in indexes.
             self.handle.seek(offset)
-            contents = codecs.decode(self.handle.read(), 'zlib')
+            raw_index_data = self.handle.read()
+            contents = codecs.decode(raw_index_data, 'zlib')
             indexes = _unpickle(contents)
 
-            # Deobfuscate indexes.
-            if self.version in [3, 3.2]:
+            # Deobfuscate indexes (support custom key override + fallback to header key / 0xDEADBEEF).
+            if self.version in [3, 3.2, 4]:
                 obfuscated_indexes = indexes
-                indexes = {}
-                for i in obfuscated_indexes.keys():
-                    if len(obfuscated_indexes[i][0]) == 2:
-                        indexes[i] = [ (offset ^ self.key, length ^ self.key) for offset, length in obfuscated_indexes[i] ]
-                    else:
-                        indexes[i] = [ (offset ^ self.key, length ^ self.key, prefix) for offset, length, prefix in obfuscated_indexes[i] ]
+                candidate_keys = []
+                if self.key_override is not None:
+                    candidate_keys.append(self.key_override)
+                if header_key is not None and header_key not in candidate_keys:
+                    candidate_keys.append(header_key)
+                if 0xDEADBEEF not in candidate_keys:
+                    candidate_keys.append(0xDEADBEEF)
+                if 0 not in candidate_keys:
+                    candidate_keys.append(0)
+
+                last_err = None
+                for cand in candidate_keys:
+                    try:
+                        indexes = self._deobfuscate_indexes(obfuscated_indexes, cand, file_size)
+                        self.key = cand
+                        self.detected_key = cand
+                        last_err = None
+                        break
+                    except Exception as err:
+                        last_err = err
+                if last_err is not None:
+                    raise ValueError(
+                        'Failed to deobfuscate RPA index. Try providing a custom hex key. ({})'.format(last_err)
+                    )
         else:
             indexes = pickle.loads(codecs.decode(self.handle.read(), 'zlib'))
 
@@ -254,11 +326,13 @@ class RenPyArchive:
             raise IOError(errno.ENOENT, 'the requested file {0} does not exist in this archive'.format(_printable(filename)))
 
     # Load archive.
-    def load(self, filename):
+    def load(self, filename, key_override = None):
         filename = _unicode(filename)
 
         if self.handle is not None:
             self.handle.close()
+        if key_override is not None:
+            self.key_override = parse_key(key_override)
         self.file = filename
         self.files = {}
         self.handle = open(self.file, 'rb')

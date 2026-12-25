@@ -111,9 +111,9 @@ class FilePickerActivity : ComponentActivity() {
                     if (uiState.mode == FilePickerUiState.MODE_FILE) {
                         selectFile(item.file)
                     } else if (uiState.mode == FilePickerUiState.MODE_DIRECTORY &&
-                               uiState.fileFilter == "compress_source" &&
+                               uiState.fileFilter == "localize_source" &&
                                item.file.name.lowercase().endsWith(".apk")) {
-                        // Special case: allow APK selection in compress mode
+                        // Special case: allow APK selection in localize mode
                         selectFile(item.file)
                     }
                 }

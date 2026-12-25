@@ -27,7 +27,7 @@ class OperationService : Service() {
 
         const val ACTION_START_EXTRACTION = "com.renpytool.START_EXTRACTION"
         const val ACTION_START_DECOMPILATION = "com.renpytool.START_DECOMPILATION"
-        const val ACTION_START_COMPRESSION = "com.renpytool.START_COMPRESSION"
+        const val ACTION_START_LOCALIZATION = "com.renpytool.START_LOCALIZATION"
         const val ACTION_START_CREATION = "com.renpytool.START_CREATION"
         const val ACTION_STOP = "com.renpytool.STOP"
 
@@ -65,12 +65,11 @@ class OperationService : Service() {
                     startProgressMonitoring("Decompiling RPYC")
                 }
             }
-            ACTION_START_COMPRESSION -> {
+            ACTION_START_LOCALIZATION -> {
                 val sourcePath = intent.getStringExtra(EXTRA_SOURCE_PATH)
-                val outputPath = intent.getStringExtra(EXTRA_OUTPUT_PATH)
-                if (sourcePath != null && outputPath != null) {
-                    startForeground(NOTIFICATION_ID, createNotification("Starting compression...", 0))
-                    startProgressMonitoring("Compressing Game")
+                if (sourcePath != null) {
+                    startForeground(NOTIFICATION_ID, createNotification("Starting Arabic localization...", 0))
+                    startProgressMonitoring("Localizing Game")
                 }
             }
             ACTION_START_CREATION -> {
@@ -147,11 +146,17 @@ class OperationService : Service() {
                         // Get operation-specific name
                         val currentOperationName = when (data.operation) {
                             "extract_apk" -> "Extracting APK"
-                            "compress_assets" -> "Compressing Assets"
+                            "extract_rpa" -> "Extracting RPA"
+                            "decompile_rpyc" -> "Decompiling RPYC"
+                            "extract_dialogues" -> "Extracting Dialogues"
+                            "translate_ai" -> "Translating (Gemini)"
+                            "apply_translations" -> "Applying Translations"
+                            "inject_arabic" -> "Injecting Arabic"
                             "repackage_apk" -> "Repackaging APK"
                             "align_apk" -> "Aligning APK"
                             "sign_apk" -> "Signing APK"
-                            "compress_apk" -> "Compressing APK"
+                            "localize_apk" -> "Localizing APK"
+                            "localize_game" -> "Localizing Game"
                             else -> operationName
                         }
 

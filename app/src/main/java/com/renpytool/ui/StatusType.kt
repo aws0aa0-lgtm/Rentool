@@ -74,11 +74,14 @@ sealed class StatusType {
                 message.contains("extracted", ignoreCase = true) ||
                 message.contains("created", ignoreCase = true) ||
                 message.contains("decompiled", ignoreCase = true) ||
-                message.contains("compressed", ignoreCase = true) ||
+                message.contains("localized", ignoreCase = true) ||
+                message.contains("injected", ignoreCase = true) ||
                 message.contains("saved", ignoreCase = true) -> Success
 
                 message.contains("error", ignoreCase = true) ||
                 message.contains("failed", ignoreCase = true) -> Error
+
+                message.contains("paused", ignoreCase = true) -> Info
 
                 else -> Info
             }

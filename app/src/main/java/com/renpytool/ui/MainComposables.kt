@@ -240,13 +240,13 @@ fun MainScreenContent(
     createStatus: String,
     decompileStatus: String,
     editStatus: String,
-    compressStatus: String,
+    localizeStatus: String,
     cardsEnabled: Boolean,
     onExtractClick: () -> Unit,
     onCreateClick: () -> Unit,
     onDecompileClick: () -> Unit,
     onEditClick: () -> Unit,
-    onCompressClick: () -> Unit,
+    onLocalizeClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -287,11 +287,11 @@ fun MainScreenContent(
             ) {
                 // Staggered enter animation for each card
                 val cards = listOf(
+                    Triple("Localize Game (تعريب)", localizeStatus, com.renpytool.R.drawable.ic_edit_rpy to onLocalizeClick),
                     Triple("Extract RPA", extractStatus, com.renpytool.R.drawable.ic_extract to onExtractClick),
                     Triple("Create RPA", createStatus, com.renpytool.R.drawable.ic_create to onCreateClick),
                     Triple("Decompile RPYC", decompileStatus, com.renpytool.R.drawable.ic_decompile to onDecompileClick),
-                    Triple("Edit RPY", editStatus, com.renpytool.R.drawable.ic_edit_rpy to onEditClick),
-                    Triple("Compress Game", compressStatus, com.renpytool.R.drawable.ic_compress to onCompressClick)
+                    Triple("Edit RPY", editStatus, com.renpytool.R.drawable.ic_script_file to onEditClick),
                 )
 
                 cards.forEachIndexed { index, (title, status, iconWithClick) ->

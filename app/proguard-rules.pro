@@ -19,7 +19,7 @@
     *** callAttr(...);
 }
 
-# Keep all enum classes (needed for valueOf() in CompressionSettings)
+# Keep all enum classes (needed for valueOf() in LocalizationSettings)
 -keepclassmembers enum * {
     public static **[] values();
     public static ** valueOf(java.lang.String);
@@ -37,12 +37,8 @@
 -keep class com.android.apksig.** { *; }
 -dontwarn com.android.apksig.**
 
-# FFmpeg-Kit (should have its own consumer rules, but add just in case)
--keep class com.arthenica.ffmpegkit.** { *; }
--dontwarn com.arthenica.ffmpegkit.**
-
 # Keep data classes used for settings and configuration
--keep class com.renpytool.CompressionSettings { *; }
+-keep class com.renpytool.LocalizationSettings { *; }
 -keep class com.renpytool.VersionInfo { *; }
 -keep class com.renpytool.keystore.** { *; }
 

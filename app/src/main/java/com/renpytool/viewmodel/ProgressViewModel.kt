@@ -120,17 +120,18 @@ class ProgressViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             data.operation == "extract" -> "Extracting RPA..."
-            data.operation == "decompile" -> "Decompiling RPYC..."
-            data.operation == "compress_images" -> "Compressing Images..."
-            data.operation == "compress_audio" -> "Compressing Audio..."
-            data.operation == "compress_video" -> "Compressing Video..."
+            data.operation == "extract_rpa" -> "Extracting RPA Archives..."
+            data.operation == "decompile" || data.operation == "decompile_rpyc" -> "Decompiling RPYC..."
+            data.operation == "extract_dialogues" -> "Extracting Dialogues..."
+            data.operation == "translate_ai" -> "Translating with Gemini AI..."
+            data.operation == "apply_translations" -> "Applying Translations..."
+            data.operation == "inject_arabic" -> "Injecting Arabic Font & RTL..."
             data.operation == "extract_apk" -> "Extracting APK Assets..."
-            data.operation == "compress_assets" -> "Compressing Assets..."
-            data.operation == "repackage_apk" -> "Repackaging APK..."
+            data.operation == "repackage_apk" -> "Repackaging Localized APK..."
             data.operation == "align_apk" -> "Aligning APK..."
             data.operation == "sign_apk" -> "Signing APK..."
-            data.operation == "compress_apk" -> "Compressing APK..."
-            data.operation.startsWith("compress") -> "Compressing Game..."
+            data.operation == "localize_apk" -> "Localizing APK..."
+            data.operation == "localize_game" -> "Localizing Game..."
             else -> "Creating RPA Archive..."
         }
 

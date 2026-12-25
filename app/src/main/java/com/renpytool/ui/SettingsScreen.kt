@@ -1,5 +1,7 @@
 package com.renpytool.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -14,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.renpytool.MainViewModel
 
 /**
- * Settings screen with theme selection and keystore management
+ * Settings screen with theme selection, Arabic localization defaults, and keystore management
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,6 +28,13 @@ fun SettingsScreen(
     onExportKeystores: () -> Unit,
     showDecompileDialog: Boolean,
     onShowDecompileDialogChange: (Boolean) -> Unit,
+    geminiModelSummary: String = "gemini-2.5-flash",
+    customRpaKeySummary: String = "Auto-detect",
+    customFontSummary: String = "Bundled Noto Sans Arabic",
+    onEditGeminiSettings: () -> Unit = {},
+    onEditCustomRpaKey: () -> Unit = {},
+    onPickCustomFont: () -> Unit = {},
+    onResetBundledFont: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -61,7 +70,37 @@ fun SettingsScreen(
             modifier = Modifier
                 .padding(paddingValues)
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
         ) {
+            // Arabic Localization & AI Section
+            SettingsSectionHeader("Arabic Localization & AI")
+
+            SettingsActionItem(
+                title = "Gemini API & Model",
+                subtitle = geminiModelSummary,
+                onClick = onEditGeminiSettings
+            )
+
+            SettingsActionItem(
+                title = "Custom RPA Hex Key",
+                subtitle = customRpaKeySummary,
+                onClick = onEditCustomRpaKey
+            )
+
+            SettingsActionItem(
+                title = "Arabic Font (.ttf / .otf)",
+                subtitle = customFontSummary,
+                onClick = onPickCustomFont
+            )
+
+            SettingsActionItem(
+                title = "Reset to Bundled Noto Sans Arabic",
+                subtitle = "Use built-in static Arabic fonts",
+                onClick = onResetBundledFont
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
             // Theme Section
             SettingsSectionHeader("Appearance")
 

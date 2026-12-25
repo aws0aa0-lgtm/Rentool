@@ -49,6 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val python: Python = Python.getInstance()
     private val rpaModule: PyObject = python.getModule("rpa_wrapper")
     private val decompileModule: PyObject = python.getModule("decompile_wrapper")
+    private val localizerModule: PyObject = python.getModule("localizer_wrapper")
 
     // State flows for card statuses
     private val _extractStatus = MutableStateFlow("No files extracted yet")
@@ -63,8 +64,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _editStatus = MutableStateFlow("No files edited yet")
     val editStatus: StateFlow<String> = _editStatus.asStateFlow()
 
-    private val _compressStatus = MutableStateFlow("No games compressed yet")
-    val compressStatus: StateFlow<String> = _compressStatus.asStateFlow()
+    private val _localizeStatus = MutableStateFlow("No games localized yet")
+    val localizeStatus: StateFlow<String> = _localizeStatus.asStateFlow()
 
     // Cards enabled state
     private val _cardsEnabled = MutableStateFlow(true)
@@ -74,10 +75,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var currentOperationJob: Job? = null
 
     /**
-     * Cancel the current operation and clear progress
-     * Called when user cancels via ProgressActivity
+     * Cancel/pause the current operation and signal Python localizer to stop cleanly
+     * while keeping the SQLite checkpoint intact.
      */
     fun cancelCurrentOperation() {
+        try {
+            LocalizationManager(context).getCancelFlagFile().writeText("cancel")
+        } catch (_: Exception) {
+        }
         currentOperationJob?.cancel()
         currentOperationJob = null
 
@@ -85,7 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tracker = ProgressTracker(context)
         tracker.clearProgress()
 
-        Log.i("MainViewModel", "Canceled current operation and cleared progress")
+        Log.i("MainViewModel", "Paused/canceled current operation")
     }
 
     /**
@@ -198,11 +203,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var currentIndex = 1
                 val batchStartTime = System.currentTimeMillis()
 
+                val customKey = LocalizationSettings.getCustomRpaKey(context).ifEmpty { null }
                 for (rpaFilePath in rpaFilePaths) {
                     try {
                         val fileName = File(rpaFilePath).name
 
-                        // Call Python extraction with batch info
+                        // Call Python extraction with batch info and optional custom key
                         val result = rpaModule.callAttr(
                             "extract_rpa",
                             rpaFilePath,
@@ -210,7 +216,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             tracker.progressFilePath,
                             currentIndex,
                             totalFiles,
-                            fileName
+                            fileName,
+                            customKey
                         )
 
                         if (result == null) {
@@ -301,12 +308,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         startOperationService(OperationService.ACTION_START_EXTRACTION, rpaFilePath, extractDirPath)
                     }
 
-                    // Call Python extraction
+                    // Call Python extraction with optional custom key override
+                    val customKey = LocalizationSettings.getCustomRpaKey(context).ifEmpty { null }
                     val result = rpaModule.callAttr(
                         "extract_rpa",
                         rpaFilePath,
                         extractDirPath,
-                        tracker.progressFilePath
+                        tracker.progressFilePath,
+                        0,
+                        0,
+                        "",
+                        customKey
                     )
 
                     if (result == null) {
@@ -665,254 +677,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Perform game compression
+     * Query how many unique lines are already cached in the checkpoint DB for a given APK or folder.
      */
-    fun performCompression(
-        sourceDirPath: String,
-        outputDirPath: String,
-        settings: CompressionSettings,
+    fun getCheckpointCount(sourcePath: String): Int {
+        return try {
+            val dbFile = LocalizationManager(context).getCheckpointDbFile(File(sourcePath))
+            if (!dbFile.exists()) return 0
+            val res = localizerModule.callAttr("get_checkpoint_status", dbFile.absolutePath)
+            res?.callAttr("get", "translatedCount", 0)?.toJava(Int::class.java) ?: 0
+        } catch (e: Exception) {
+            Log.w("MainViewModel", "Checkpoint status lookup failed", e)
+            0
+        }
+    }
+
+    /**
+     * Test Gemini API key & model connectivity asynchronously.
+     */
+    fun testGeminiConnection(
+        apiKey: String,
+        model: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                try {
+                    val res = localizerModule.callAttr("test_gemini_connection", apiKey, model)
+                    val success = res?.callAttr("get", "success", false)?.toJava(Boolean::class.java) ?: false
+                    val message = res?.callAttr("get", "message", "")?.toString() ?: "No response"
+                    success to message
+                } catch (e: Exception) {
+                    false to (e.message ?: "Connection failed")
+                }
+            }
+            onResult(ok, msg)
+        }
+    }
+
+    /**
+     * Perform Arabic localization on either a Ren'Py APK (extract -> RPA -> decompile -> translate -> inject -> repack -> align -> sign)
+     * or a Ren'Py game folder (with backup & checkpoint resume).
+     */
+    fun performLocalization(
+        sourcePath: String,
+        outputPath: String,
+        settings: LocalizationSettings,
         signingOption: com.renpytool.keystore.SigningOption? = null
     ) {
-        // Cancel any existing operation first
         currentOperationJob?.cancel()
 
         currentOperationJob = viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val sourceFile = File(sourceDirPath)
+                val tracker = ProgressTracker(context)
+                tracker.clearProgress()
 
-                // Detect if source is an APK file or directory
-                if (sourceFile.isFile && sourceFile.name.lowercase().endsWith(".apk")) {
-                    // APK compression path
-                    performApkCompression(sourceFile, File(outputDirPath), settings, signingOption)
+                val sourceFile = File(sourcePath)
+                val isApk = sourceFile.isFile && sourceFile.name.lowercase().endsWith(".apk")
+                val manager = LocalizationManager(context)
+
+                val initialData = createProgressData().apply {
+                    operation = if (isApk) "localize_apk" else "localize_game"
+                    status = "in_progress"
+                    startTime = System.currentTimeMillis()
+                    lastUpdateTime = System.currentTimeMillis()
+                    totalFiles = 0
+                    processedFiles = 0
+                    currentFile = if (isApk) "Preparing APK localization..." else "Preparing game localization..."
+                }
+                tracker.writeProgress(initialData)
+
+                withContext(Dispatchers.Main) {
+                    startOperationService(
+                        OperationService.ACTION_START_LOCALIZATION,
+                        sourcePath,
+                        outputPath
+                    )
+                }
+
+                val result = if (isApk) {
+                    manager.localizeApk(
+                        apkFile = sourceFile,
+                        outputApk = File(outputPath),
+                        settings = settings,
+                        tracker = tracker,
+                        signingOption = signingOption
+                    )
                 } else {
-                    // Directory compression path (existing logic)
-                    performDirectoryCompression(sourceDirPath, outputDirPath, settings)
+                    manager.localizeFolder(
+                        gameDir = sourceFile,
+                        settings = settings,
+                        tracker = tracker
+                    )
                 }
-            }
-        }
-    }
 
-    /**
-     * Perform APK compression
-     */
-    private suspend fun performApkCompression(
-        apkFile: File,
-        outputApk: File,
-        settings: CompressionSettings,
-        signingOption: com.renpytool.keystore.SigningOption?
-    ) {
-        val tracker = ProgressTracker(context)
-        tracker.clearProgress()
-
-        try {
-            // Validate it's a Ren'Py APK
-            val apkCompressor = ApkCompressor(context)
-            if (!apkCompressor.detectRenpyApk(apkFile)) {
                 withContext(Dispatchers.Main) {
-                    _compressStatus.value = "Error: Not a Ren'Py APK (no x- prefixed assets found)"
-                }
-                return
-            }
-
-            // Initialize progress BEFORE starting service
-            val initialData = createProgressData().apply {
-                operation = "compress_apk"
-                status = "in_progress"
-                startTime = System.currentTimeMillis()
-                lastUpdateTime = System.currentTimeMillis()
-                totalFiles = 0
-                processedFiles = 0
-                currentFile = "Preparing APK compression..."
-            }
-            tracker.writeProgress(initialData)
-
-            // Start foreground service
-            withContext(Dispatchers.Main) {
-                startOperationService(OperationService.ACTION_START_COMPRESSION, apkFile.absolutePath, outputApk.absolutePath)
-            }
-
-            // Perform APK compression
-            val result = apkCompressor.compressApk(apkFile, outputApk, settings, tracker, signingOption)
-
-            if (result.success) {
-                val ratio = String.format("%.1f", result.reductionPercent)
-                val statusMsg = buildString {
-                    append("Compressed APK: ${result.filesProcessed} files ($ratio% reduction)")
-                    if (result.filesFailed > 0) {
-                        append(", ${result.filesFailed} failed")
+                    _localizeStatus.value = when {
+                        result.success -> result.message
+                        result.paused -> "Paused: ${result.message}"
+                        else -> "Localization failed: ${result.message}"
                     }
                 }
-                withContext(Dispatchers.Main) {
-                    _compressStatus.value = statusMsg
-                }
-            } else {
-                withContext(Dispatchers.Main) {
-                    _compressStatus.value = "APK compression failed"
-                }
             }
-
-        } catch (e: Exception) {
-            Log.e("MainViewModel", "APK compression error", e)
-            withContext(Dispatchers.Main) {
-                _compressStatus.value = "APK compression error: ${e.message}"
-            }
-        }
-    }
-
-    /**
-     * Perform directory compression (existing logic)
-     */
-    private suspend fun performDirectoryCompression(
-        sourceDirPath: String,
-        outputDirPath: String,
-        settings: CompressionSettings
-    ) {
-        val tracker = ProgressTracker(context)
-        tracker.clearProgress()
-
-        try {
-            // Initialize progress BEFORE starting service
-            val initialData = createProgressData().apply {
-                operation = "compress"
-                status = "in_progress"
-                startTime = System.currentTimeMillis()
-                lastUpdateTime = System.currentTimeMillis()
-                totalFiles = 0
-                processedFiles = 0
-                currentFile = "Scanning files..."
-            }
-            tracker.writeProgress(initialData)
-
-            // NOW start foreground service (it will immediately see the progress)
-            withContext(Dispatchers.Main) {
-                startOperationService(OperationService.ACTION_START_COMPRESSION, sourceDirPath, outputDirPath)
-            }
-
-            // Create compression manager and perform compression
-            val compressionManager = CompressionManager(context)
-            val result = compressionManager.compressGame(
-                File(sourceDirPath),
-                File(outputDirPath),
-                settings,
-                tracker
-            )
-
-            if (result.success) {
-                val ratio = String.format("%.1f", result.reductionPercent)
-
-                // Handle "nothing to do" case
-                if (result.filesProcessed == 0 && result.filesFailed == 0) {
-                    _compressStatus.value = "No compressible files found"
-                } else {
-                    val statusMsg = buildString {
-                        append("Compressed ${result.filesProcessed} files ($ratio% reduction)")
-                        if (result.filesFailed > 0) {
-                            append(", ${result.filesFailed} failed")
-                        }
-                    }
-                    _compressStatus.value = statusMsg
-                }
-
-                // If createRpaAfter is enabled and we have files, create RPA archive from compressed output
-                if (settings.createRpaAfter && result.filesProcessed > 0) {
-                    try {
-                        Log.i("MainViewModel", "Creating RPA archive from compressed output...")
-
-                        // Update progress for RPA creation phase
-                        val rpaProgress = createProgressData().apply {
-                            operation = "create"
-                            status = "in_progress"
-                            startTime = System.currentTimeMillis()
-                            lastUpdateTime = System.currentTimeMillis()
-                            totalFiles = 0
-                            processedFiles = 0
-                            currentFile = "Creating RPA archive..."
-                        }
-                        tracker.writeProgress(rpaProgress)
-
-                        // Generate output RPA file path
-                        val outputDir = File(outputDirPath)
-                        val rpaFileName = "${outputDir.name}.rpa"
-                        val rpaOutputPath = File(outputDir.parentFile, rpaFileName).absolutePath
-
-                        // Call Python creation
-                        val rpaResult = rpaModule.callAttr(
-                            "create_rpa",
-                            outputDirPath,
-                            rpaOutputPath,
-                            3,
-                            0xDEADBEEF.toInt(),
-                            tracker.progressFilePath
-                        )
-
-                        if (rpaResult != null) {
-                            val successObj = rpaResult.callAttr("__getitem__", "success")
-                            val filesObj = rpaResult.callAttr("__getitem__", "files")
-
-                            val rpaSuccess = successObj.toJava(Boolean::class.java)
-                            val fileCount = filesObj.asList().size
-
-                            if (rpaSuccess) {
-                                val rpaStatusMsg = buildString {
-                                    append("Compressed ${result.filesProcessed} files ($ratio% reduction)")
-                                    if (result.filesFailed > 0) {
-                                        append(", ${result.filesFailed} failed")
-                                    }
-                                    append(" + created RPA with $fileCount files")
-                                }
-                                _compressStatus.value = rpaStatusMsg
-                                Log.i("MainViewModel", "RPA archive created successfully: $rpaOutputPath")
-                            } else {
-                                _compressStatus.value = buildString {
-                                    append("Compressed ${result.filesProcessed} files ($ratio% reduction)")
-                                    if (result.filesFailed > 0) {
-                                        append(", ${result.filesFailed} failed")
-                                    }
-                                    append(" but RPA creation failed")
-                                }
-                                Log.w("MainViewModel", "RPA creation failed")
-                            }
-                        } else {
-                            _compressStatus.value = buildString {
-                                append("Compressed ${result.filesProcessed} files ($ratio% reduction)")
-                                if (result.filesFailed > 0) {
-                                    append(", ${result.filesFailed} failed")
-                                }
-                                append(" but RPA creation returned null")
-                            }
-                        }
-
-                    } catch (e: Exception) {
-                        Log.e("MainViewModel", "Error creating RPA after compression", e)
-                        _compressStatus.value = buildString {
-                            append("Compressed ${result.filesProcessed} files ($ratio% reduction)")
-                            if (result.filesFailed > 0) {
-                                append(", ${result.filesFailed} failed")
-                            }
-                            append(" but RPA creation error: ${e.message}")
-                        }
-                    }
-                }
-            } else {
-                _compressStatus.value = "Compression failed: ${result.error ?: "Unknown error"}"
-            }
-
-        } catch (e: Exception) {
-            e.printStackTrace()
-
-            // Update progress with error
-            try {
-                val errorData = ProgressData().apply {
-                    operation = "compress"
-                    status = "failed"
-                    errorMessage = "Error: ${e.message}"
-                }
-                tracker.writeProgress(errorData)
-            } catch (ex: Exception) {
-                ex.printStackTrace()
-            }
-
-            _compressStatus.value = "Compression error: ${e.message}"
         }
     }
 

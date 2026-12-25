@@ -104,9 +104,9 @@ fun ProgressScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // File count
+            // File / line count
             ProgressInfoRow(
-                label = "Files:",
+                label = if (uiState.operation == "translate_ai") "Lines:" else "Files:",
                 value = uiState.fileCount
             )
 
@@ -129,35 +129,7 @@ fun ProgressScreen(
                 value = uiState.eta
             )
 
-            // Compression-specific stats
-            if (uiState.operation.startsWith("compress")) {
-                if (uiState.originalSizeBytes > 0) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Divider()
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    ProgressInfoRow(
-                        label = "Original Size:",
-                        value = formatBytes(uiState.originalSizeBytes)
-                    )
-
-                    ProgressInfoRow(
-                        label = "Compressed:",
-                        value = formatBytes(uiState.compressedSizeBytes)
-                    )
-
-                    if (uiState.compressedSizeBytes > 0) {
-                        val ratio = ((uiState.originalSizeBytes - uiState.compressedSizeBytes).toDouble()
-                            / uiState.originalSizeBytes * 100.0)
-                        ProgressInfoRow(
-                            label = "Reduction:",
-                            value = String.format(Locale.US, "%.1f%%", ratio)
-                        )
-                    }
-                }
-            }
-
-            // Cancel button (only shown when operation is in progress)
+            // Cancel / Pause button (only shown when operation is in progress)
             if (!uiState.isCompleted && !uiState.isFailed && onCancelClick != null) {
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -171,17 +143,26 @@ fun ProgressScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cancel Operation")
+                    Text(if (uiState.operation == "translate_ai") "Pause & Save" else "Cancel Operation")
                 }
             }
         }
 
         // Cancel confirmation dialog
         if (showCancelDialog) {
+            val isTranslating = uiState.operation == "translate_ai" || uiState.operation.startsWith("localize")
             AlertDialog(
                 onDismissRequest = { showCancelDialog = false },
-                title = { Text("Cancel Operation?") },
-                text = { Text("Are you sure you want to cancel this operation? Progress will be lost.") },
+                title = { Text(if (isTranslating) "Pause Localization?" else "Cancel Operation?") },
+                text = {
+                    Text(
+                        if (isTranslating) {
+                            "Translated lines are saved in the checkpoint DB. You can resume anytime where you left off."
+                        } else {
+                            "Are you sure you want to cancel this operation? Progress will be lost."
+                        }
+                    )
+                },
                 confirmButton = {
                     TextButton(
                         onClick = {
@@ -189,7 +170,7 @@ fun ProgressScreen(
                             onCancelClick?.invoke()
                         }
                     ) {
-                        Text("Cancel Operation")
+                        Text(if (isTranslating) "Pause" else "Cancel Operation")
                     }
                 },
                 dismissButton = {
@@ -208,14 +189,6 @@ fun ProgressScreen(
                     extractPath = uiState.extractPath,
                     rpycCount = uiState.rpycCount,
                     onDecompileClick = onDecompileClick,
-                    onDoneClick = onDoneClick
-                )
-            } else if (uiState.operation.startsWith("compress")) {
-                CompressionSuccessDialog(
-                    totalFiles = uiState.totalFiles,
-                    elapsedMs = uiState.elapsedMs,
-                    originalSizeBytes = uiState.originalSizeBytes,
-                    compressedSizeBytes = uiState.compressedSizeBytes,
                     onDoneClick = onDoneClick
                 )
             } else {
