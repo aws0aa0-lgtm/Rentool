@@ -1,0 +1,104 @@
+name: Build & Release Rentool Arabic APK
+
+on:
+  push:
+    branches:
+      - arabic-localizer
+      - main
+    paths:
+      - 'app/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Python 3.10 (for Chaquopy 17)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build-tools 35.0.0 & platform 34
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0"
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build Release APK (R8 minified)
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Align (16KB) and Sign Release APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="Rentool-aligned.apk"
+          KEYSTORE="rentool-ci.jks"
+          FINAL="Rentool-Arabic-v1.7.3.apk"
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE" \
+            -alias rentool_arabic \
+            -keyalg RSA -keysize 2048 -validity 9125 \
+            -storepass rentool123 -keypass rentool123 \
+            -dname "CN=Rentool Arabic, OU=Localization, O=Rentool, C=IQ"
+
+          "$BT/zipalign" -f -P 16 4 "$UNSIGNED" "$ALIGNED"
+
+          "$BT/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias rentool_arabic \
+            --ks-pass pass:rentool123 \
+            --key-pass pass:rentool123 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$FINAL" \
+            "$ALIGNED"
+
+          "$BT/zipalign" -c -P 16 4 "$FINAL"
+          "$BT/apksigner" verify --verbose "$FINAL"
+          sha256sum "$FINAL"
+          ls -lh "$FINAL"
+          rm -f "$KEYSTORE" "$ALIGNED"
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rentool-Arabic-v1.7.3-apk
+          path: Rentool-Arabic-v1.7.3.apk
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.7.3-arabic"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Rentool-Arabic-v1.7.3.apk --clobber
+          else
+            gh release create "$TAG" Rentool-Arabic-v1.7.3.apk \
+              --target "${{ github.sha }}" \
+              --title "Rentool Arabic Localizer v1.7.3" \
+              --notes "تطبيق Rentool معدّل لتعريب ألعاب Ren'Py على Android (بدون FFmpeg-Kit، Python 3.10 + Chaquopy 17.2.0، ترجمة Gemini AI مع SQLite checkpoint، خط Noto Sans Arabic ودعم HarfBuzz RTL وReshaping+BiDi، دعم مفاتيح RPA المخصصة، محاذاة 16KB وتوقيع v3)."
+          fi
