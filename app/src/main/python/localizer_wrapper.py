@@ -14,7 +14,7 @@ import os
 import time
 from typing import Dict, List
 
-from localizer import arabic_injector, arabic_shaper, renpy_parser
+from localizer import arabic_injector, arabic_shaper, renpy_parser, rpyc_patcher
 from localizer.checkpoint_store import CheckpointStore
 from localizer.gemini_translator import GeminiError, GeminiTranslator
 
@@ -124,9 +124,12 @@ def localize_game(
     version_override=None,
     provider="auto",
     api_base="",
+    apk_mode=False,
 ):
     """
-    Run extraction, checkpointed Gemini translation, script application, and Arabic injection.
+    Run extraction, checkpointed AI translation, script application, and Arabic injection.
+    When apk_mode=True (Android APK), extracts & patches compiled .rpyc files directly
+    because Ren'Py ignores raw .rpy files inside APK assets (`dir = None`).
     Safe to re-run after network drop or cancellation — resumes directly from checkpoint_db_path.
     """
     start_time = time.time()
@@ -136,6 +139,8 @@ def localize_game(
         if not game_dir or not os.path.isdir(game_dir):
             raise ValueError(f"Game directory does not exist: {game_dir}")
 
+        use_rpyc_mode = bool(apk_mode)
+
         # Phase 1: Scan and extract dialogues
         _write_progress(progress_file, {
             "operation": "extract_dialogues",
@@ -144,36 +149,66 @@ def localize_game(
             "lastUpdateTime": int(time.time() * 1000),
             "totalFiles": 0,
             "processedFiles": 0,
-            "currentFile": "Scanning Ren'Py scripts...",
+            "currentFile": "جاري فحص ملفات اللعبة..." if use_rpyc_mode else "Scanning Ren'Py scripts...",
         })
 
-        rpy_files = renpy_parser.find_rpy_files(game_dir)
+        rpyc_files: List = []
+        rpy_files: List = []
         entries_by_file: Dict[str, List[renpy_parser.ExtractedEntry]] = {}
+        rpyc_strings_by_file: Dict[str, List[str]] = {}
         all_sources: List[str] = []
 
-        for idx, (full_path, rel_path) in enumerate(rpy_files):
-            if _is_canceled(cancel_flag_file):
-                raise InterruptedError("Paused by user")
-            file_entries = renpy_parser.extract_from_file(
-                full_path,
-                rel_path,
-                translate_ui=bool(translate_ui),
-                translate_character_names=bool(translate_character_names),
-            )
-            entries_by_file[full_path] = file_entries
-            for e in file_entries:
-                all_sources.append(e.text)
+        if use_rpyc_mode:
+            rpyc_files = rpyc_patcher.find_rpyc_files(game_dir)
+            for idx, (full_path, rel_path) in enumerate(rpyc_files):
+                if _is_canceled(cancel_flag_file):
+                    raise InterruptedError("Paused by user")
+                try:
+                    found_strs = rpyc_patcher.extract_from_rpyc(
+                        full_path,
+                        translate_ui=bool(translate_ui),
+                        translate_character_names=bool(translate_character_names),
+                    )
+                except Exception:
+                    found_strs = []
+                rpyc_strings_by_file[full_path] = found_strs
+                all_sources.extend(found_strs)
 
-            if idx % 10 == 0 or idx == len(rpy_files) - 1:
-                _write_progress(progress_file, {
-                    "operation": "extract_dialogues",
-                    "status": "in_progress",
-                    "startTime": int(start_time * 1000),
-                    "lastUpdateTime": int(time.time() * 1000),
-                    "totalFiles": len(rpy_files),
-                    "processedFiles": idx + 1,
-                    "currentFile": rel_path,
-                })
+                if idx % 5 == 0 or idx == len(rpyc_files) - 1:
+                    _write_progress(progress_file, {
+                        "operation": "extract_dialogues",
+                        "status": "in_progress",
+                        "startTime": int(start_time * 1000),
+                        "lastUpdateTime": int(time.time() * 1000),
+                        "totalFiles": len(rpyc_files),
+                        "processedFiles": idx + 1,
+                        "currentFile": rel_path,
+                    })
+        else:
+            rpy_files = renpy_parser.find_rpy_files(game_dir)
+            for idx, (full_path, rel_path) in enumerate(rpy_files):
+                if _is_canceled(cancel_flag_file):
+                    raise InterruptedError("Paused by user")
+                file_entries = renpy_parser.extract_from_file(
+                    full_path,
+                    rel_path,
+                    translate_ui=bool(translate_ui),
+                    translate_character_names=bool(translate_character_names),
+                )
+                entries_by_file[full_path] = file_entries
+                for e in file_entries:
+                    all_sources.append(e.text)
+
+                if idx % 10 == 0 or idx == len(rpy_files) - 1:
+                    _write_progress(progress_file, {
+                        "operation": "extract_dialogues",
+                        "status": "in_progress",
+                        "startTime": int(start_time * 1000),
+                        "lastUpdateTime": int(time.time() * 1000),
+                        "totalFiles": len(rpy_files),
+                        "processedFiles": idx + 1,
+                        "currentFile": rel_path,
+                    })
 
         unique_sources = list(dict.fromkeys(all_sources))
         total_unique = len(unique_sources)
@@ -275,23 +310,53 @@ def localize_game(
                         newly_translated += len(batch_result)
                         done_count += len(batch_result)
 
-        # Phase 3: Apply translations (in_place or tl_arabic)
+        # Phase 3: Apply translations (direct .rpyc patching in APK mode, .rpy in folder mode)
         _write_progress(progress_file, {
             "operation": "apply_translations",
             "status": "in_progress",
             "startTime": int(start_time * 1000),
             "lastUpdateTime": int(time.time() * 1000),
-            "totalFiles": len(rpy_files),
+            "totalFiles": len(rpyc_files) if use_rpyc_mode else len(rpy_files),
             "processedFiles": 0,
-            "currentFile": "Applying Arabic translations...",
+            "currentFile": "جاري حقن الترجمة العربية داخل ملفات اللعبة (.rpyc)..." if use_rpyc_mode else "Applying Arabic translations...",
         })
 
         transform_fn = arabic_shaper.shape_and_bidi if resolved_arabic_mode == "legacy_reshape" else None
         files_modified = 0
         lines_applied = 0
+        patch_errors = 0
 
         if translations:
-            if output_mode == "tl_arabic":
+            if use_rpyc_mode:
+                for idx, (full_path, rel_path) in enumerate(rpyc_files):
+                    if _is_canceled(cancel_flag_file):
+                        raise InterruptedError("Paused by user")
+                    if not rpyc_strings_by_file.get(full_path):
+                        continue
+                    try:
+                        cnt = rpyc_patcher.patch_rpyc_file(
+                            file_path=full_path,
+                            translations=translations,
+                            transform_fn=transform_fn,
+                            translate_ui=bool(translate_ui),
+                            translate_character_names=bool(translate_character_names),
+                        )
+                        if cnt > 0:
+                            files_modified += 1
+                            lines_applied += cnt
+                    except Exception:
+                        patch_errors += 1
+                    if idx % 5 == 0 or idx == len(rpyc_files) - 1:
+                        _write_progress(progress_file, {
+                            "operation": "apply_translations",
+                            "status": "in_progress",
+                            "startTime": int(start_time * 1000),
+                            "lastUpdateTime": int(time.time() * 1000),
+                            "totalFiles": len(rpyc_files),
+                            "processedFiles": idx + 1,
+                            "currentFile": rel_path,
+                        })
+            elif output_mode == "tl_arabic":
                 files_modified, lines_applied = renpy_parser.write_tl_arabic(
                     game_dir=game_dir,
                     entries_by_file=entries_by_file,
@@ -317,7 +382,7 @@ def localize_game(
             "lastUpdateTime": int(time.time() * 1000),
             "totalFiles": 1,
             "processedFiles": 0,
-            "currentFile": "Injecting Arabic font & RTL support...",
+            "currentFile": "جاري حقن الخط العربي ودعم RTL..." if use_rpyc_mode else "Injecting Arabic font & RTL support...",
         })
 
         inject_result = arabic_injector.inject_arabic_support(
@@ -329,12 +394,14 @@ def localize_game(
             auto_activate=bool(auto_activate),
             arabic_mode=resolved_arabic_mode,
             version_override=ver_str if ver_str != "unknown" else None,
+            rpyc_mode=use_rpyc_mode,
         )
 
         msg = (
             f"Localized {files_modified} files ({lines_applied} lines applied; "
-            f"{cached_count} cached, {newly_translated} new) — "
-            f"Arabic mode: {resolved_arabic_mode} (Ren'Py {ver_str})"
+            f"{cached_count} cached, {newly_translated} new"
+            + (f", {patch_errors} skipped" if patch_errors else "")
+            + f") — Arabic mode: {resolved_arabic_mode} (Ren'Py {ver_str})"
         )
         if skip_translation:
             msg = f"Injected Arabic support ({resolved_arabic_mode}, Ren'Py {ver_str})"

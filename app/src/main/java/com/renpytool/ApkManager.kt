@@ -509,8 +509,8 @@ class ApkManager(private val context: Context) {
             .removePrefix(ASSETS_PATH)
             .split("/")
             .joinToString("/") { part ->
-                if (part.startsWith(RENPY_ASSET_PREFIX)) {
-                    part.removePrefix(RENPY_ASSET_PREFIX)
+                if (part.length > RENPY_ASSET_PREFIX.length && part.startsWith(RENPY_ASSET_PREFIX)) {
+                    part.substring(RENPY_ASSET_PREFIX.length)
                 } else {
                     part
                 }
@@ -519,7 +519,7 @@ class ApkManager(private val context: Context) {
 
     private fun restoreRenpyPrefix(path: String): String {
         return ASSETS_PATH + path.split("/").joinToString("/") { part ->
-            if (part.startsWith(RENPY_ASSET_PREFIX)) part else "$RENPY_ASSET_PREFIX$part"
+            "$RENPY_ASSET_PREFIX$part"
         }
     }
 

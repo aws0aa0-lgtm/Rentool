@@ -60,6 +60,114 @@ def supports_harfbuzz_rtl(version_tuple: Optional[Tuple[int, int, int]]) -> bool
     return False
 
 
+def _build_support_python_blocks(
+    font_rel_path: str,
+    bold_font_rel_path: Optional[str],
+    auto_activate: bool,
+    arabic_mode: str,
+    detected_version_str: str,
+) -> Tuple[str, str]:
+    """Return (init_neg100_python_code, init_999_python_code) dedented at col 0."""
+    use_harfbuzz = arabic_mode == "harfbuzz_rtl" or (
+        arabic_mode == "auto" and detected_version_str == "unknown"
+    )
+    bold_val = bold_font_rel_path or font_rel_path
+
+    neg_lines = [
+        f'_rentool_ar_font = "{font_rel_path}"',
+        f'_rentool_ar_bold_font = "{bold_val}"',
+        f'_rentool_ar_use_harfbuzz = {repr(use_harfbuzz)}',
+    ]
+    if auto_activate:
+        neg_lines.extend([
+            "try:",
+            '    config.language = "arabic"',
+            "except Exception:",
+            "    pass",
+            "try:",
+            '    if hasattr(preferences, "language") and preferences.language is None:',
+            '        preferences.language = "arabic"',
+            "except Exception:",
+            "    pass",
+        ])
+
+    pos_lines = [
+        "_ar_font_attrs = (",
+        '    "text_font",',
+        '    "name_text_font",',
+        '    "interface_text_font",',
+        '    "button_text_font",',
+        '    "choice_button_text_font",',
+        '    "label_text_font",',
+        '    "system_font",',
+        ")",
+        "try:",
+        "    for _attr in _ar_font_attrs:",
+        "        if hasattr(gui, _attr):",
+        "            setattr(gui, _attr, _rentool_ar_font)",
+        "except Exception:",
+        "    pass",
+        "_ar_styles = (",
+        '    "default",',
+        '    "say_dialogue",',
+        '    "say_thought",',
+        '    "say_label",',
+        '    "label_text",',
+        '    "button_text",',
+        '    "choice_button_text",',
+        '    "quick_button_text",',
+        '    "navigation_button_text",',
+        '    "main_menu_text",',
+        '    "main_menu_title",',
+        '    "main_menu_version",',
+        '    "notify_text",',
+        '    "input",',
+        '    "input_prompt",',
+        '    "tooltip_text",',
+        '    "history_text",',
+        '    "history_name",',
+        ")",
+        "for _sname in _ar_styles:",
+        "    try:",
+        "        _st = getattr(style, _sname, None)",
+        "        if _st is not None:",
+        "            _st.font = _rentool_ar_font",
+        "    except Exception:",
+        "        pass",
+    ]
+    if arabic_mode == "legacy_reshape":
+        pos_lines.extend([
+            "try:",
+            "    config.rtl = False",
+            "except Exception:",
+            "    pass",
+        ])
+    else:
+        pos_lines.extend([
+            "try:",
+            '    if hasattr(config, "rtl"):',
+            "        config.rtl = True",
+            "except Exception:",
+            "    pass",
+            "try:",
+            '    if hasattr(config, "use_harfbuzz"):',
+            "        config.use_harfbuzz = True",
+            "except Exception:",
+            "    pass",
+            "try:",
+            '    style.default.layout = "subtitle"',
+            "except Exception:",
+            "    pass",
+            "try:",
+            "    style.say_dialogue.text_align = 1.0",
+            "    style.say_label.text_align = 1.0",
+            "except Exception:",
+            "    pass",
+        ])
+
+    return "\n".join(neg_lines) + "\n", "\n".join(pos_lines) + "\n"
+
+
 def _build_support_script(
     font_rel_path: str,
     bold_font_rel_path: Optional[str],
@@ -67,114 +175,22 @@ def _build_support_script(
     arabic_mode: str,
     detected_version_str: str,
 ) -> str:
-    """Generate the contents of game/00_arabic_support.rpy."""
-    use_harfbuzz = arabic_mode == "harfbuzz_rtl" or (
-        arabic_mode == "auto" and detected_version_str == "unknown"
+    """Generate the contents of game/00_arabic_support.rpy (for desktop/folder mode)."""
+    neg_code, pos_code = _build_support_python_blocks(
+        font_rel_path=font_rel_path,
+        bold_font_rel_path=bold_font_rel_path,
+        auto_activate=auto_activate,
+        arabic_mode=arabic_mode,
+        detected_version_str=detected_version_str,
     )
-    bold_line = f'    _rentool_ar_bold_font = "{bold_font_rel_path}"' if bold_font_rel_path else f'    _rentool_ar_bold_font = "{font_rel_path}"'
-
-    auto_activate_block = ""
-    if auto_activate:
-        auto_activate_block = """
-    try:
-        config.language = "arabic"
-    except Exception:
-        pass
-    try:
-        if hasattr(preferences, "language") and preferences.language is None:
-            preferences.language = "arabic"
-    except Exception:
-        pass
-"""
-
-    if arabic_mode == "legacy_reshape":
-        rtl_block = """
-    # Legacy pre-HarfBuzz mode: text is pre-reshaped & visually reordered.
-    # Do NOT enable config.rtl to avoid double-reversing already reshaped lines.
-    try:
-        config.rtl = False
-    except Exception:
-        pass
-"""
-    else:
-        rtl_block = """
-    # Native HarfBuzz RTL mode (Ren'Py 7.5+ / 8.0+)
-    try:
-        if hasattr(config, "rtl"):
-            config.rtl = True
-    except Exception:
-        pass
-    try:
-        if hasattr(config, "use_harfbuzz"):
-            config.use_harfbuzz = True
-    except Exception:
-        pass
-    try:
-        style.default.layout = "subtitle"
-    except Exception:
-        pass
-    try:
-        style.say_dialogue.text_align = 1.0
-        style.say_label.text_align = 1.0
-    except Exception:
-        pass
-"""
-
-    return f'''# Auto-generated by Rentool Arabic Localizer
-# Detected Ren'Py version: {detected_version_str} | Mode: {arabic_mode}
-
-init -100 python:
-    _rentool_ar_font = "{font_rel_path}"
-{bold_line}
-    _rentool_ar_use_harfbuzz = {repr(use_harfbuzz)}
-{auto_activate_block}
-init 999 python:
-    # Apply Arabic font across all GUI and core text styles safely (Ren'Py 6/7/8)
-    _ar_font_attrs = (
-        "text_font",
-        "name_text_font",
-        "interface_text_font",
-        "button_text_font",
-        "choice_button_text_font",
-        "label_text_font",
-        "system_font",
+    indented_neg = "\n".join("    " + ln for ln in neg_code.splitlines())
+    indented_pos = "\n".join("    " + ln for ln in pos_code.splitlines())
+    return (
+        f"# Auto-generated by Rentool Arabic Localizer\n"
+        f"# Detected Ren'Py version: {detected_version_str} | Mode: {arabic_mode}\n\n"
+        f"init -100 python:\n{indented_neg}\n\n"
+        f"init 999 python:\n{indented_pos}\n"
     )
-    try:
-        for _attr in _ar_font_attrs:
-            if hasattr(gui, _attr):
-                setattr(gui, _attr, _rentool_ar_font)
-    except Exception:
-        pass
-
-    _ar_styles = (
-        "default",
-        "say_dialogue",
-        "say_thought",
-        "say_label",
-        "label_text",
-        "button_text",
-        "choice_button_text",
-        "quick_button_text",
-        "navigation_button_text",
-        "main_menu_text",
-        "main_menu_title",
-        "main_menu_version",
-        "notify_text",
-        "input",
-        "input_prompt",
-        "tooltip_text",
-        "history_text",
-        "history_name",
-    )
-    for _sname in _ar_styles:
-        try:
-            _st = getattr(style, _sname, None)
-            if _st is not None:
-                _st.font = _rentool_ar_font
-        except Exception:
-            pass
-{rtl_block}
-'''
 
 
 def inject_arabic_support(
@@ -186,12 +202,12 @@ def inject_arabic_support(
     auto_activate: bool = True,
     arabic_mode: str = "auto",
     version_override: Optional[str] = None,
+    rpyc_mode: bool = False,
 ) -> dict:
     """
-    Inject Arabic font(s) and 00_arabic_support.rpy into game_dir.
-
-    Returns dict with keys: success, message, font_injected, script_path,
-    renpy_version, resolved_mode.
+    Inject Arabic font(s) and support script into game_dir.
+    When rpyc_mode=True (Android APK), synthesizes compiled `game/zz_arabic_support.rpyc`
+    because Ren'Py ignores `.rpy` files inside APK assets (`dir = None`).
     """
     if not os.path.isdir(game_dir):
         return {
@@ -240,7 +256,40 @@ def inject_arabic_support(
                 shutil.copy2(bundled_bold_font_path, bold_dest)
                 bold_rel_path = f"fonts/{DEFAULT_BOLD_FONT_NAME}"
 
-    # Write main support script in game/00_arabic_support.rpy
+    if rpyc_mode:
+        from . import rpyc_patcher
+
+        neg_code, pos_code = _build_support_python_blocks(
+            font_rel_path=font_rel_path,
+            bold_font_rel_path=bold_rel_path,
+            auto_activate=auto_activate,
+            arabic_mode=resolved_mode,
+            detected_version_str=ver_str,
+        )
+        ok, info = rpyc_patcher.synthesize_arabic_support_rpyc(
+            game_dir=game_dir,
+            init_neg_code=neg_code,
+            init_pos_code=pos_code,
+            output_filename="zz_arabic_support.rpyc",
+        )
+        script_path = info if ok else ""
+        # Remove any stale uncompiled 00_arabic_support.rpy so APK stays clean
+        stale_rpy = os.path.join(game_dir, "00_arabic_support.rpy")
+        if os.path.exists(stale_rpy):
+            try:
+                os.remove(stale_rpy)
+            except OSError:
+                pass
+        return {
+            "success": True,
+            "message": f"Injected compiled Arabic support .rpyc (ok={ok}, mode={resolved_mode}, renpy={ver_str}, font={font_injected})",
+            "font_injected": font_injected,
+            "script_path": script_path,
+            "renpy_version": ver_str,
+            "resolved_mode": resolved_mode,
+        }
+
+    # Desktop/folder mode: write readable game/00_arabic_support.rpy
     script_path = os.path.join(game_dir, "00_arabic_support.rpy")
     script_content = _build_support_script(
         font_rel_path=font_rel_path,

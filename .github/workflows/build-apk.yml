@@ -54,7 +54,7 @@ jobs:
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="Rentool-aligned.apk"
           KEYSTORE="rentool-ci.jks"
-          FINAL="Rentool-Arabic-v1.7.9.apk"
+          FINAL="Rentool-Arabic-v1.8.0.apk"
 
           keytool -genkeypair -v \
             -keystore "$KEYSTORE" \
@@ -85,28 +85,29 @@ jobs:
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rentool-Arabic-v1.7.9-apk
-          path: Rentool-Arabic-v1.7.9.apk
+          name: Rentool-Arabic-v1.8.0-apk
+          path: Rentool-Arabic-v1.8.0.apk
           retention-days: 90
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.7.9-arabic"
+          TAG="v1.8.0-arabic"
           cat <<'EOF' > release_notes.md
-          إصلاحات v1.7.9:
-          - ترقية `apksig` من `8.2.0` إلى `8.7.3` (دعم كامل لمحاذاة 16KB وأندرويد 15).
-          - إزالة `stamp-cert-sha256` القديمة، منع تكرار أسماء ملفات الـ ZIP أثناء إعادة الحزم، ضمان بقاء `resources.arsc` غير مضغوط ومحاذي لـ 4 بايت، والتحقق الفوري من التوقيع عبر `ApkVerifier` بعد التوقيع.
-          - استبدال المثبّت الأعمى (`ACTION_VIEW`) بمثبّت أندرويد الرسمي `PackageInstaller` لإظهار **كود الخطأ الدقيق ورسالة النظام** (`STATUS_FAILURE_*`) بدلاً من «التطبيق ليس مثبتًا.» مع أزرار: نسخ الخطأ، حذف النسخة المتعارضة، تجربة المثبّت العادي، وتشغيل اللعبة بعد التثبيت.
-          - إصلاح عرض مدة التعريب (`.39s`) والأسماء والمسارات باتجاه LTR داخل نافذة النجاح.
+          إصلاح جذري في v1.8.0 (حل الشاشة السوداء وانهيار زر Start نهائياً):
+          - **السبب الجذري المكتشف في كود Ren'Py الرسمي (`renpy/script.py` و`renpy/loader.py`):** على أندرويد تُحمَّل ملفات `assets/x-game/` مع `dir = None`، ويتجاهل Ren'Py بصمت **كل ملف `.rpy`** داخل الـ APK (`if dir is None: continue`). لذا حذف ملفات `.rpyc` كان يُفرغ اللعبة تماماً ويعرض قائمة الطوارئ السوداء (`Start Game / Load Game / Preferences / Quit`) وينهار عند الضغط على Start!
+          - **محرك تعديل `.rpyc` مباشر بدون فقدان (`localizer/rpyc_patcher.py`):** استخراج وترجمة وحقن النصوص العربية مباشرة داخل AST ملفات `.rpyc` الأصلية (Slot 2 و Slot 1 معاً) لـ Ren'Py 7 و 8 مع حفظ 100% من الشاشات والخلفيات والصور والاتجاه والكود الأصلي، مع تحقق ذاتي بعد كل ملف واستعادة النسخة الأصلية تلقائياً عند أي خطأ.
+          - **توليد `game/zz_arabic_support.rpyc` مجمّعاً:** حقن الخط العربي و `config.rtl` وتفعيل العربية كملف `.rpyc` صالح يطابق إصدار ومفتاح اللعبة ليُحمَّل فعلياً على أندرويد.
+          - **إصلاح `ApkManager.kt` للاحقة `x-`:** جعل فك وإعادة بادئة `x-` العكس الدقيق لـ `i[2:]` في `renpy/loader.py` لمنع إفساد أسماء الملفات التي تبدأ بـ `x-`.
+          - **تسريع إضافي:** الاستغناء عن التفكيك غير الضروري لملفات `.rpy` داخل وضع تعريب APK (مع بقاء وضع تعريب المجلدات كما هو للحاسوب).
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Rentool-Arabic-v1.7.9.apk --clobber
+            gh release upload "$TAG" Rentool-Arabic-v1.8.0.apk --clobber
           else
-            gh release create "$TAG" Rentool-Arabic-v1.7.9.apk \
+            gh release create "$TAG" Rentool-Arabic-v1.8.0.apk \
               --target "${{ github.sha }}" \
-              --title "Rentool Arabic Localizer v1.7.9" \
+              --title "Rentool Arabic Localizer v1.8.0" \
               --notes-file release_notes.md
           fi
           rm -f release_notes.md

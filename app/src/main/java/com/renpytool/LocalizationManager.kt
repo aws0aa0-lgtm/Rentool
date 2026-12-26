@@ -347,22 +347,16 @@ class LocalizationManager(private val context: Context) {
             )
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
-            // 3. Decompile .rpyc / .rpymc files
-            writeStepProgress(tracker, "decompile_rpyc", "جاري تفكيك ملفات السكربت (.rpyc)...", startTime)
+            // 3. APK mode patches compiled .rpyc AST directly (Ren'Py ignores raw .rpy inside APK assets!).
             val hasRpyc = layout.gameDir.walkTopDown().any {
                 it.isFile && (it.extension.equals("rpyc", true) || it.extension.equals("rpymc", true))
             }
-            if (hasRpyc) {
-                decompileModule.callAttr(
-                    "decompile_directory",
-                    layout.gameDir.absolutePath,
-                    tracker.progressFilePath,
-                    settings.decompileTryHarder,
-                )
+            if (!hasRpyc) {
+                Log.w(TAG, "No .rpyc files found inside APK; falling back to .rpy pipeline")
             }
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
-            // 4. Extract dialogues, translate with checkpointing, apply, and inject Arabic support
+            // 4. Extract dialogues, translate with checkpointing, patch .rpyc directly, and inject compiled Arabic support
             val (bundledRegular, bundledBold) = ensureBundledFonts()
             val pyResult = localizerModule.callAttr(
                 "localize_game",
@@ -386,11 +380,12 @@ class LocalizationManager(private val context: Context) {
                 bundledBold,
                 settings.customFontPath.ifEmpty { null },
                 false, // No backup inside temp APK extraction dir
-                settings.removeStaleRpyc,
+                false, // NEVER delete .rpyc files in APK mode — Ren'Py Android requires .rpyc!
                 settings.skipTranslation,
                 detectedApkVersion,
                 settings.apiProvider.pyValue,
                 settings.customApiBaseUrl,
+                hasRpyc, // apk_mode: patch .rpyc AST directly + synthesize zz_arabic_support.rpyc
             )
 
             val parsed = parsePythonResult(pyResult, outputApk.absolutePath)
@@ -398,10 +393,8 @@ class LocalizationManager(private val context: Context) {
                 return@withContext parsed
             }
 
-            // Clear stale Ren'Py bytecode caches so translated .rpy files recompile on launch
-            if (settings.removeStaleRpyc && settings.outputMode == LocalizationSettings.OutputMode.IN_PLACE) {
-                clearStaleBytecodeCaches(layout.gameDir)
-            }
+            // Clear stale bytecode caches so patched PyCode nodes recompile on launch
+            clearStaleBytecodeCaches(layout.gameDir)
 
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
