@@ -54,7 +54,7 @@ jobs:
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="Rentool-aligned.apk"
           KEYSTORE="rentool-ci.jks"
-          FINAL="Rentool-Arabic-v1.7.7.apk"
+          FINAL="Rentool-Arabic-v1.7.8.apk"
 
           keytool -genkeypair -v \
             -keystore "$KEYSTORE" \
@@ -85,28 +85,29 @@ jobs:
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rentool-Arabic-v1.7.7-apk
-          path: Rentool-Arabic-v1.7.7.apk
+          name: Rentool-Arabic-v1.7.8-apk
+          path: Rentool-Arabic-v1.7.8.apk
           retention-days: 90
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.7.7-arabic"
+          TAG="v1.7.8-arabic"
           cat <<'EOF' > release_notes.md
-          إصلاحات v1.7.7:
-          - منع خطأ `Expecting value: line X column Y` عبر إضافة `responseSchema` صارم لـ Gemini (مع تراجع تلقائي إن لم يدعمه الموديل).
-          - محلل JSON متسامح يستنقذ الأسطر الصحيحة حتى من الردود المبتورة أو التي تحتوي فواصل زائدة أو غلاف `{"translations": [...]}`.
-          - تقسيم تلقائي للدفعات عند فشل التحليل + ترجمة نصية صافية للسطر الواحد بدون JSON كخطة بديلة مضمونة حتى لا تتوقف عملية تعريب اللعبة أبداً.
-          - تعريب عناوين شاشة التقدم وضبط اتجاه نافذة الخطأ (LTR).
+          إصلاحات v1.7.8:
+          - إصلاح تعليق شاشة التقدم عند `Signing APK 50%` (منع `OperationService` من حذف ملف التقدم أو إلغاء المهمة عند الاكتمال/الفشل قبل أن تقرأه الشاشة).
+          - جعل قراءة وكتابة `ProgressTracker` ذرية (Atomic temp file + rename) لمنع فقدان تحديثات التقدم.
+          - تسريع إعادة الحزم والمحاذاة (64KB buffered streams — أسرع بأكثر من الضعف) مع عرض تقدم حقيقي لكل ملف وحذف الملفات المؤقتة مبكراً لتقليل استهلاك المساحة.
+          - توقيع ملف الـ APK داخل الذاكرة الداخلية السريعة (`cacheDir`) مع مؤقّت حي وتحديث كل ثانية، ثم حفظه بأمان للمسار النهائي (مع مسار احتياطي إن كان المجلد الأصلي للقراءة فقط).
+          - تعريب كامل لشاشة التقدم والإشعارات وأزرار الإيقاف/الإلغاء، وإصلاح اتجاه الأرقام والوحدات في اللغة العربية (RTL)، وإظهار شريط غير محدد مع الوقت المنقضي بدلاً من `50%` / `0.0 files/sec` الوهمية أثناء التوقيع.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Rentool-Arabic-v1.7.7.apk --clobber
+            gh release upload "$TAG" Rentool-Arabic-v1.7.8.apk --clobber
           else
-            gh release create "$TAG" Rentool-Arabic-v1.7.7.apk \
+            gh release create "$TAG" Rentool-Arabic-v1.7.8.apk \
               --target "${{ github.sha }}" \
-              --title "Rentool Arabic Localizer v1.7.7" \
+              --title "Rentool Arabic Localizer v1.7.8" \
               --notes-file release_notes.md
           fi
           rm -f release_notes.md

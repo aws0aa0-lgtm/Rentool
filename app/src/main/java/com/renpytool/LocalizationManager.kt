@@ -6,8 +6,14 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.renpytool.keystore.SigningOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 
@@ -102,8 +108,8 @@ class LocalizationManager(private val context: Context) {
         operation: String,
         message: String,
         startTime: Long,
-        processed: Int = 1,
-        total: Int = 2,
+        processed: Int = 0,
+        total: Int = 0,
     ) {
         val progress = ProgressData().apply {
             this.operation = operation
@@ -115,6 +121,72 @@ class LocalizationManager(private val context: Context) {
             processedFiles = processed
         }
         tracker.writeProgress(progress)
+    }
+
+    /**
+     * Copy the signed APK sequentially from internal cache to the requested destination
+     * (using a sibling temp file + rename when possible), falling back to app external files
+     * if the target directory is not writable under scoped storage.
+     */
+    private fun copySignedApkToDestination(
+        tempSignedApk: File,
+        requestedOutput: File,
+        tracker: ProgressTracker,
+        startTime: Long,
+    ): File {
+        fun streamCopy(src: File, dest: File) {
+            val totalBytes = maxOf(1L, src.length())
+            val totalMb = maxOf(1, (totalBytes / (1024L * 1024L)).toInt())
+            val buf = ByteArray(65536)
+            var copied = 0L
+            var lastReportMs = 0L
+
+            dest.parentFile?.mkdirs()
+            val tmpDest = File(dest.parentFile, "${dest.name}.part")
+            try {
+                FileInputStream(src).use { input ->
+                    BufferedOutputStream(FileOutputStream(tmpDest), 65536).use { out ->
+                        var read: Int
+                        while (input.read(buf).also { read = it } != -1) {
+                            out.write(buf, 0, read)
+                            copied += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 250L) {
+                                lastReportMs = now
+                                val doneMb = (copied / (1024L * 1024L)).toInt().coerceIn(0, totalMb)
+                                writeStepProgress(
+                                    tracker = tracker,
+                                    operation = "save_apk",
+                                    message = "جاري حفظ الملف النهائي: ${dest.name}",
+                                    startTime = startTime,
+                                    processed = doneMb,
+                                    total = totalMb,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmpDest.renameTo(dest)) {
+                    tmpDest.copyTo(dest, overwrite = true)
+                    tmpDest.delete()
+                }
+            } catch (e: Exception) {
+                tmpDest.delete()
+                throw e
+            }
+        }
+
+        return try {
+            streamCopy(tempSignedApk, requestedOutput)
+            requestedOutput
+        } catch (primaryError: Exception) {
+            Log.w(TAG, "Primary output path not writable (${requestedOutput.absolutePath}), falling back", primaryError)
+            val fallbackDir = context.getExternalFilesDir(null) ?: context.filesDir
+            val fallbackFile = File(fallbackDir, requestedOutput.name)
+            streamCopy(tempSignedApk, fallbackFile)
+            fallbackFile
+        }
     }
 
     private fun isCanceled(cancelFlag: File): Boolean = cancelFlag.exists()
@@ -232,9 +304,11 @@ class LocalizationManager(private val context: Context) {
         val cancelFlag = getCancelFlagFile().apply { delete() }
         val checkpointDb = getCheckpointDbFile(apkFile)
 
-        val tempExtractDir = File(context.cacheDir, "loc_apk_extract_${System.currentTimeMillis()}")
-        val tempUnsignedApk = File(context.cacheDir, "loc_unsigned_${outputApk.name}")
-        val tempAlignedApk = File(context.cacheDir, "loc_aligned_${outputApk.name}")
+        val runId = System.currentTimeMillis()
+        val tempExtractDir = File(context.cacheDir, "loc_apk_extract_$runId")
+        val tempUnsignedApk = File(context.cacheDir, "loc_unsigned_$runId.apk")
+        val tempAlignedApk = File(context.cacheDir, "loc_aligned_$runId.apk")
+        val tempSignedApk = File(context.cacheDir, "loc_signed_$runId.apk")
 
         try {
             val apkManager = ApkManager(context)
@@ -255,7 +329,7 @@ class LocalizationManager(private val context: Context) {
             Log.i(TAG, "Detected Ren'Py version from APK: ${detectedApkVersion ?: "unknown"}")
 
             // 1. Extract ONLY game assets (assets/x-game or assets/game)
-            writeStepProgress(tracker, "extract_apk", "Extracting APK game assets...", startTime)
+            writeStepProgress(tracker, "extract_apk", "جاري استخراج ملفات اللعبة...", startTime)
             val layout = apkManager.extractApkAssets(apkFile, tempExtractDir)
             if (layout.extractedFiles.isEmpty()) {
                 throw Exception("No Ren'Py game assets found inside APK")
@@ -274,7 +348,7 @@ class LocalizationManager(private val context: Context) {
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
             // 3. Decompile .rpyc / .rpymc files
-            writeStepProgress(tracker, "decompile_rpyc", "Decompiling .rpyc scripts...", startTime)
+            writeStepProgress(tracker, "decompile_rpyc", "جاري تفكيك ملفات السكربت (.rpyc)...", startTime)
             val hasRpyc = layout.gameDir.walkTopDown().any {
                 it.isFile && (it.extension.equals("rpyc", true) || it.extension.equals("rpymc", true))
             }
@@ -332,21 +406,83 @@ class LocalizationManager(private val context: Context) {
             if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
             // 5. Repackage APK with translated scripts, fonts, and Arabic support
-            writeStepProgress(tracker, "repackage_apk", "Repackaging localized APK...", startTime)
+            writeStepProgress(tracker, "repackage_apk", "جاري إعادة حزم ملف APK...", startTime)
             apkManager.repackageApk(
                 originalApk = apkFile,
                 modifiedAssetsDir = tempExtractDir,
                 outputApk = tempUnsignedApk,
                 usesXPrefix = layout.usesXPrefix,
+                onProgress = { done, total ->
+                    writeStepProgress(
+                        tracker = tracker,
+                        operation = "repackage_apk",
+                        message = "إعادة حزم الملفات داخل APK",
+                        startTime = startTime,
+                        processed = done,
+                        total = total,
+                    )
+                },
+                isCanceled = { isCanceled(cancelFlag) },
             )
+            // Free extracted game assets immediately after repacking
+            tempExtractDir.deleteRecursively()
+            if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
             // 6. Properly align APK (4-byte resources.arsc / 16KB .so)
-            writeStepProgress(tracker, "align_apk", "Aligning APK (16KB)...", startTime)
-            apkManager.alignApk(tempUnsignedApk, tempAlignedApk)
+            writeStepProgress(tracker, "align_apk", "جاري محاذاة APK (16KB)...", startTime)
+            apkManager.alignApk(
+                inputApk = tempUnsignedApk,
+                outputApk = tempAlignedApk,
+                onProgress = { done, total ->
+                    writeStepProgress(
+                        tracker = tracker,
+                        operation = "align_apk",
+                        message = "محاذاة ملفات APK (4B / 16KB)",
+                        startTime = startTime,
+                        processed = done,
+                        total = total,
+                    )
+                },
+                isCanceled = { isCanceled(cancelFlag) },
+            )
+            tempUnsignedApk.delete()
+            if (isCanceled(cancelFlag)) throw InterruptedException("Paused by user")
 
-            // 7. Sign APK with chosen keystore or random key
-            writeStepProgress(tracker, "sign_apk", "Signing localized APK...", startTime)
-            apkManager.signApk(tempAlignedApk, outputApk, signingOption)
+            // 7. Sign APK inside fast internal cacheDir with a live elapsed heartbeat
+            val signStartTime = System.currentTimeMillis()
+            val apkSizeMb = maxOf(1L, tempAlignedApk.length() / (1024L * 1024L))
+            writeStepProgress(
+                tracker = tracker,
+                operation = "sign_apk",
+                message = "جاري توقيع APK ($apkSizeMb MB) — قد يستغرق دقيقة للألعاب الكبيرة",
+                startTime = signStartTime,
+                processed = 0,
+                total = 0,
+            )
+            val heartbeatJob = launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(1000L)
+                    if (!isActive) break
+                    writeStepProgress(
+                        tracker = tracker,
+                        operation = "sign_apk",
+                        message = "جاري توقيع APK ($apkSizeMb MB) — قد يستغرق دقيقة للألعاب الكبيرة",
+                        startTime = signStartTime,
+                        processed = 0,
+                        total = 0,
+                    )
+                }
+            }
+            try {
+                apkManager.signApk(tempAlignedApk, tempSignedApk, signingOption)
+            } finally {
+                heartbeatJob.cancelAndJoin()
+            }
+            tempAlignedApk.delete()
+
+            // 8. Save sequentially to destination (with fallback if primary path is read-only)
+            val finalOutputApk = copySignedApkToDestination(tempSignedApk, outputApk, tracker, startTime)
+            val savedElsewhere = finalOutputApk.absolutePath != outputApk.absolutePath
 
             val finalProgress = ProgressData().apply {
                 operation = "localize_apk"
@@ -355,16 +491,21 @@ class LocalizationManager(private val context: Context) {
                 lastUpdateTime = System.currentTimeMillis()
                 totalFiles = maxOf(1, parsed.totalLines)
                 processedFiles = totalFiles
-                currentFile = "Complete: ${outputApk.name}"
+                currentFile = "اكتمل: ${finalOutputApk.name}"
                 originalSizeBytes = apkFile.length()
-                compressedSizeBytes = outputApk.length()
-                outputPath = outputApk.absolutePath
+                compressedSizeBytes = finalOutputApk.length()
+                outputPath = finalOutputApk.absolutePath
             }
             tracker.writeProgress(finalProgress)
 
+            val suffix = if (savedElsewhere) {
+                " → ${finalOutputApk.name} (تم الحفظ في مجلد التطبيق لعدم توفر صلاحية الكتابة للمجلد الأصلي)"
+            } else {
+                " → ${finalOutputApk.name}"
+            }
             parsed.copy(
-                message = "${parsed.message} → ${outputApk.name}",
-                outputPath = outputApk.absolutePath,
+                message = "${parsed.message}$suffix",
+                outputPath = finalOutputApk.absolutePath,
             )
         } catch (e: InterruptedException) {
             val pausedMsg = e.message ?: "Paused by user (checkpoint saved)"
@@ -380,6 +521,7 @@ class LocalizationManager(private val context: Context) {
             tempExtractDir.deleteRecursively()
             tempUnsignedApk.delete()
             tempAlignedApk.delete()
+            tempSignedApk.delete()
         }
     }
 

@@ -81,7 +81,7 @@ class OperationService : Service() {
                 }
             }
             ACTION_STOP -> {
-                stopForegroundService()
+                stopForegroundService(keepNotification = false, cancelOperation = true, clearProgress = true)
             }
         }
 
@@ -145,30 +145,34 @@ class OperationService : Service() {
 
                         // Get operation-specific name
                         val currentOperationName = when (data.operation) {
-                            "extract_apk" -> "Extracting APK"
-                            "extract_rpa" -> "Extracting RPA"
-                            "decompile_rpyc" -> "Decompiling RPYC"
-                            "extract_dialogues" -> "Extracting Dialogues"
-                            "translate_ai" -> "Translating (Gemini)"
-                            "apply_translations" -> "Applying Translations"
-                            "inject_arabic" -> "Injecting Arabic"
-                            "repackage_apk" -> "Repackaging APK"
-                            "align_apk" -> "Aligning APK"
-                            "sign_apk" -> "Signing APK"
-                            "localize_apk" -> "Localizing APK"
-                            "localize_game" -> "Localizing Game"
+                            "extract_apk" -> "استخراج ملف APK"
+                            "extract_rpa" -> "فك أرشيف RPA"
+                            "decompile_rpyc" -> "تفكيك RPYC"
+                            "extract_dialogues" -> "استخراج الحوارات"
+                            "translate_ai" -> "الترجمة بالذكاء الاصطناعي"
+                            "apply_translations" -> "تطبيق الترجمات"
+                            "inject_arabic" -> "حقن العربية و RTL"
+                            "repackage_apk" -> "إعادة حزم APK"
+                            "align_apk" -> "محاذاة APK"
+                            "sign_apk" -> "توقيع APK"
+                            "localize_apk" -> "تعريب APK"
+                            "localize_game" -> "تعريب اللعبة"
                             else -> operationName
                         }
 
                         val text = buildString {
                             append(currentOperationName)
                             if (data.totalFiles > 0) {
-                                append(": ${data.processedFiles}/${data.totalFiles} files")
+                                append(": ${data.processedFiles}/${data.totalFiles}")
                             }
                             if (data.currentFile?.isNotEmpty() == true && !data.currentFile.contains("Complete")) {
                                 append(" - ")
-                                val fileName = File(data.currentFile).name
-                                append(fileName.take(30))
+                                val label = if (data.currentFile.contains('/') || data.currentFile.contains('\\')) {
+                                    File(data.currentFile).name
+                                } else {
+                                    data.currentFile
+                                }
+                                append(label.take(36))
                             }
                         }
 
@@ -185,9 +189,9 @@ class OperationService : Service() {
                         // Check if operation completed or failed
                         if (data.isCompleted() || data.isFailed()) {
                             val finalText = if (data.isCompleted()) {
-                                "$currentOperationName completed"
+                                "اكتمل: $currentOperationName"
                             } else {
-                                "$currentOperationName failed: ${data.errorMessage ?: "Unknown error"}"
+                                "فشل: ${data.errorMessage ?: "خطأ غير معروف"}"
                             }
 
                             // Update notification one last time for completion
@@ -199,8 +203,13 @@ class OperationService : Service() {
                                 }
                             )
 
-                            // Stop service but keep notification visible
-                            stopForegroundService(keepNotification = true)
+                            // Do NOT clear progress or cancel job here so ProgressViewModel
+                            // always receives the final completed/failed state reliably.
+                            stopForegroundService(
+                                keepNotification = true,
+                                cancelOperation = false,
+                                clearProgress = false
+                            )
                             break
                         }
                     } else {
@@ -210,7 +219,7 @@ class OperationService : Service() {
                             // First time with no data - update notification to show we're preparing
                             notificationManager.notify(
                                 NOTIFICATION_ID,
-                                createNotification("$operationName: Preparing...", 0)
+                                createNotification("$operationName: جاري التجهيز...", 0)
                             )
                         }
                     }
@@ -223,15 +232,23 @@ class OperationService : Service() {
         }
     }
 
-    private fun stopForegroundService(keepNotification: Boolean = false) {
+    private fun stopForegroundService(
+        keepNotification: Boolean = false,
+        cancelOperation: Boolean = true,
+        clearProgress: Boolean = true
+    ) {
         progressPollingJob?.cancel()
 
-        // Cancel the running operation in MainViewModel
-        // This stops the Python backend from continuing to write progress
-        MainViewModel.cancelActiveOperation()
+        if (cancelOperation) {
+            // Cancel the running operation in MainViewModel
+            // This stops the Python backend from continuing to write progress
+            MainViewModel.cancelActiveOperation()
+        }
 
-        // Clear progress file to prevent stale data on next operation
-        tracker.clearProgress()
+        if (clearProgress) {
+            // Clear progress file to prevent stale data on next operation
+            tracker.clearProgress()
+        }
 
         if (keepNotification) {
             // Detach notification so it stays visible after service stops

@@ -10,6 +10,7 @@ import org.bouncycastle.asn1.x509.Time
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -221,43 +222,71 @@ class ApkManager(private val context: Context) {
         modifiedAssetsDir: File,
         outputApk: File,
         usesXPrefix: Boolean,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        isCanceled: (() -> Boolean)? = null,
     ) {
-        ZipOutputStream(FileOutputStream(outputApk)).use { out ->
-            ZipFile(originalApk).use { zip ->
-                zip.entries().asSequence()
-                    .filter { entry ->
-                        val isReplacedGameAsset = if (usesXPrefix) {
-                            isXPrefixedGameEntry(entry.name)
-                        } else {
-                            isPlainGameEntry(entry.name)
-                        }
-                        val isOldSignature = isSignatureEntry(entry.name)
-                        !entry.isDirectory && !isReplacedGameAsset && !isOldSignature
+        val copyBuf = ByteArray(65536)
+        val newFiles = modifiedAssetsDir.walkTopDown()
+            .filter { it.isFile }
+            .filter { file ->
+                val rel = file.relativeTo(modifiedAssetsDir).path.replace(File.separatorChar, '/')
+                !rel.contains(".rentool_backup/") &&
+                    !rel.endsWith(".rentool_translation_checkpoint.db") &&
+                    !rel.endsWith(".rentool_translation_checkpoint.db-wal") &&
+                    !rel.endsWith(".rentool_translation_checkpoint.db-shm")
+            }
+            .toList()
+
+        ZipFile(originalApk).use { zip ->
+            val keepEntries = zip.entries().asSequence()
+                .filter { entry ->
+                    val isReplacedGameAsset = if (usesXPrefix) {
+                        isXPrefixedGameEntry(entry.name)
+                    } else {
+                        isPlainGameEntry(entry.name)
                     }
-                    .forEach { entry ->
-                        copyZipEntry(zip, entry, out)
-                    }
+                    val isOldSignature = isSignatureEntry(entry.name)
+                    !entry.isDirectory && !isReplacedGameAsset && !isOldSignature
+                }
+                .toList()
+
+            val totalEntries = keepEntries.size + newFiles.size
+            var done = 0
+            var lastReportMs = 0L
+
+            fun reportProgress(force: Boolean = false) {
+                if (onProgress == null) return
+                val now = System.currentTimeMillis()
+                if (force || now - lastReportMs >= 250L) {
+                    lastReportMs = now
+                    onProgress(done, totalEntries)
+                }
             }
 
-            // Add all localized game assets (skip internal backup/checkpoint artifacts)
-            modifiedAssetsDir.walkTopDown()
-                .filter { it.isFile }
-                .filter { file ->
-                    val rel = file.relativeTo(modifiedAssetsDir).path.replace(File.separatorChar, '/')
-                    !rel.contains(".rentool_backup/") &&
-                        !rel.endsWith(".rentool_translation_checkpoint.db") &&
-                        !rel.endsWith(".rentool_translation_checkpoint.db-wal") &&
-                        !rel.endsWith(".rentool_translation_checkpoint.db-shm")
+            reportProgress(force = true)
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(outputApk), 65536)).use { out ->
+                for (entry in keepEntries) {
+                    if (isCanceled?.invoke() == true) throw InterruptedException("Paused by user")
+                    copyZipEntry(zip, entry, out, copyBuf)
+                    done++
+                    reportProgress()
                 }
-                .forEach { file ->
+
+                // Add all localized game assets
+                for (file in newFiles) {
+                    if (isCanceled?.invoke() == true) throw InterruptedException("Paused by user")
                     val relPath = file.relativeTo(modifiedAssetsDir).path.replace(File.separatorChar, '/')
                     val apkEntryPath = if (usesXPrefix) {
                         restoreRenpyPrefix(relPath)
                     } else {
                         ASSETS_PATH + relPath
                     }
-                    addZipEntry(out, apkEntryPath, file)
+                    addZipEntry(out, apkEntryPath, file, copyBuf)
+                    done++
+                    reportProgress()
                 }
+            }
+            reportProgress(force = true)
         }
     }
 
@@ -266,15 +295,26 @@ class ApkManager(private val context: Context) {
      * - resources.arsc and other STORED entries: 4-byte aligned
      * - uncompressed native .so libraries: 16KB aligned (Android 15+ page size)
      */
-    fun alignApk(inputApk: File, outputApk: File) {
+    fun alignApk(
+        inputApk: File,
+        outputApk: File,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        isCanceled: (() -> Boolean)? = null,
+    ) {
         try {
-            FileOutputStream(outputApk).use { fos ->
-                val counting = CountingOutputStream(fos)
+            val copyBuf = ByteArray(65536)
+            BufferedOutputStream(FileOutputStream(outputApk), 65536).use { bos ->
+                val counting = CountingOutputStream(bos)
                 ZipOutputStream(counting).use { outZip ->
                     ZipFile(inputApk).use { zipFile ->
-                        val entries = zipFile.entries().toList()
+                        val entries = zipFile.entries().asSequence().filter { !it.isDirectory }.toList()
+                        val totalEntries = entries.size
+                        var done = 0
+                        var lastReportMs = 0L
+
+                        onProgress?.invoke(0, totalEntries)
                         for (entry in entries) {
-                            if (entry.isDirectory) continue
+                            if (isCanceled?.invoke() == true) throw InterruptedException("Paused by user")
 
                             val nameBytes = entry.name.toByteArray(Charsets.UTF_8)
                             val newEntry = ZipEntry(entry.name).apply {
@@ -302,14 +342,25 @@ class ApkManager(private val context: Context) {
 
                             outZip.putNextEntry(newEntry)
                             zipFile.getInputStream(entry).use { input ->
-                                input.copyTo(outZip)
+                                var read: Int
+                                while (input.read(copyBuf).also { read = it } != -1) {
+                                    outZip.write(copyBuf, 0, read)
+                                }
                             }
                             outZip.closeEntry()
+                            done++
+                            val now = System.currentTimeMillis()
+                            if (onProgress != null && (done == totalEntries || now - lastReportMs >= 250L)) {
+                                lastReportMs = now
+                                onProgress(done, totalEntries)
+                            }
                         }
                     }
                 }
             }
             Log.i(TAG, "APK aligned successfully")
+        } catch (e: InterruptedException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "APK alignment failed", e)
             throw Exception("Failed to align APK: ${e.message}", e)
@@ -427,7 +478,7 @@ class ApkManager(private val context: Context) {
         }
     }
 
-    private fun copyZipEntry(zip: ZipFile, entry: ZipEntry, out: ZipOutputStream) {
+    private fun copyZipEntry(zip: ZipFile, entry: ZipEntry, out: ZipOutputStream, copyBuf: ByteArray) {
         val newEntry = ZipEntry(entry.name).apply {
             time = entry.time
             comment = entry.comment
@@ -441,12 +492,15 @@ class ApkManager(private val context: Context) {
         }
         out.putNextEntry(newEntry)
         zip.getInputStream(entry).use { input ->
-            input.copyTo(out)
+            var read: Int
+            while (input.read(copyBuf).also { read = it } != -1) {
+                out.write(copyBuf, 0, read)
+            }
         }
         out.closeEntry()
     }
 
-    private fun addZipEntry(out: ZipOutputStream, entryName: String, file: File) {
+    private fun addZipEntry(out: ZipOutputStream, entryName: String, file: File, copyBuf: ByteArray) {
         // Keep font files and media uncompressed/STORED if needed for direct mmap; scripts deflated
         val ext = file.extension.lowercase(Locale.ROOT)
         val storeUncompressed = ext in listOf("ttf", "otf", "ogg", "mp3", "opus", "webm", "mp4")
@@ -455,10 +509,9 @@ class ApkManager(private val context: Context) {
             val crc = CRC32()
             var size = 0L
             FileInputStream(file).use { input ->
-                val buf = ByteArray(8192)
                 var read: Int
-                while (input.read(buf).also { read = it } != -1) {
-                    crc.update(buf, 0, read)
+                while (input.read(copyBuf).also { read = it } != -1) {
+                    crc.update(copyBuf, 0, read)
                     size += read
                 }
             }
@@ -469,7 +522,10 @@ class ApkManager(private val context: Context) {
         }
         out.putNextEntry(entry)
         FileInputStream(file).use { input ->
-            input.copyTo(out)
+            var read: Int
+            while (input.read(copyBuf).also { read = it } != -1) {
+                out.write(copyBuf, 0, read)
+            }
         }
         out.closeEntry()
     }

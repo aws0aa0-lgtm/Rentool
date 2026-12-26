@@ -77,59 +77,95 @@ fun ProgressScreen(
                 label = "pulse_scale"
             )
 
-            Text(
-                text = "${uiState.percentage}%",
-                style = MaterialTheme.typography.displayLarge,
-                fontSize = 72.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = if (!uiState.isCompleted && !uiState.isFailed) {
-                    Modifier.scale(pulseScale)
-                } else {
-                    Modifier
+            if (uiState.isIndeterminate && !uiState.isCompleted && !uiState.isFailed) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                ) {
+                    Text(
+                        text = formatTime(uiState.elapsedMs),
+                        style = MaterialTheme.typography.displayLarge,
+                        fontSize = 56.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.scale(pulseScale)
+                    )
                 }
-            )
 
-            // Progress bar with animated progress
-            val animatedProgress by animateFloatAsState(
-                targetValue = uiState.percentage / 100f,
-                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-                label = "progress_animation"
-            )
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp),
+                )
+            } else {
+                Text(
+                    text = "${uiState.percentage}%",
+                    style = MaterialTheme.typography.displayLarge,
+                    fontSize = 72.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = if (!uiState.isCompleted && !uiState.isFailed) {
+                        Modifier.scale(pulseScale)
+                    } else {
+                        Modifier
+                    }
+                )
 
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp),
-            )
+                // Progress bar with animated progress
+                val animatedProgress by animateFloatAsState(
+                    targetValue = uiState.percentage / 100f,
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                    label = "progress_animation"
+                )
+
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp),
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // File / line count
-            ProgressInfoRow(
-                label = if (uiState.operation == "translate_ai") "الأسطر:" else "الملفات:",
-                value = uiState.fileCount
-            )
-
-            // Current file
+            // Current step / file
             ProgressInfoRow(
                 label = "الحالي:",
                 value = uiState.currentFile,
                 maxLines = 2
             )
 
-            // Speed
-            ProgressInfoRow(
-                label = "السرعة:",
-                value = uiState.speed
-            )
+            if (uiState.isIndeterminate) {
+                ProgressInfoRow(
+                    label = "الوقت المنقضي:",
+                    value = formatTime(uiState.elapsedMs),
+                    forceLtrValue = true
+                )
+            } else {
+                // File / line / MB count
+                ProgressInfoRow(
+                    label = when (uiState.operation) {
+                        "translate_ai" -> "الأسطر:"
+                        "save_apk" -> "الحجم:"
+                        else -> "الملفات:"
+                    },
+                    value = uiState.fileCount,
+                    forceLtrValue = true
+                )
 
-            // ETA
-            ProgressInfoRow(
-                label = "المتبقي:",
-                value = uiState.eta
-            )
+                // Speed
+                ProgressInfoRow(
+                    label = "السرعة:",
+                    value = uiState.speed,
+                    forceLtrValue = uiState.speed.firstOrNull()?.isDigit() == true
+                )
+
+                // ETA
+                ProgressInfoRow(
+                    label = "المتبقي:",
+                    value = uiState.eta,
+                    forceLtrValue = uiState.eta.startsWith("~")
+                )
+            }
 
             // Cancel / Pause button (only shown when operation is in progress)
             if (!uiState.isCompleted && !uiState.isFailed && onCancelClick != null) {
@@ -145,7 +181,7 @@ fun ProgressScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (uiState.operation == "translate_ai") "Pause & Save" else "Cancel Operation")
+                    Text(if (uiState.operation == "translate_ai") "إيقاف مؤقت وحفظ" else "إلغاء العملية")
                 }
             }
         }
@@ -155,13 +191,13 @@ fun ProgressScreen(
             val isTranslating = uiState.operation == "translate_ai" || uiState.operation.startsWith("localize")
             AlertDialog(
                 onDismissRequest = { showCancelDialog = false },
-                title = { Text(if (isTranslating) "Pause Localization?" else "Cancel Operation?") },
+                title = { Text(if (isTranslating) "إيقاف التعريب مؤقتاً؟" else "إلغاء العملية؟") },
                 text = {
                     Text(
                         if (isTranslating) {
-                            "Translated lines are saved in the checkpoint DB. You can resume anytime where you left off."
+                            "يتم حفظ الأسطر المترجمة تلقائياً ويمكنك الاستكمال لاحقاً من نفس النقطة."
                         } else {
-                            "Are you sure you want to cancel this operation? Progress will be lost."
+                            "هل أنت متأكد من إلغاء هذه العملية؟"
                         }
                     )
                 },
@@ -172,12 +208,12 @@ fun ProgressScreen(
                             onCancelClick?.invoke()
                         }
                     ) {
-                        Text(if (isTranslating) "Pause" else "Cancel Operation")
+                        Text(if (isTranslating) "إيقاف وحفظ" else "إلغاء")
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showCancelDialog = false }) {
-                        Text("Continue")
+                        Text("متابعة")
                     }
                 }
             )
@@ -212,7 +248,7 @@ fun ProgressScreen(
             }
         } else if (uiState.isFailed) {
             ErrorDialog(
-                errorMessage = uiState.errorMessage ?: "Operation failed",
+                errorMessage = uiState.errorMessage ?: "فشلت العملية",
                 onDoneClick = onDoneClick
             )
         }
@@ -225,6 +261,7 @@ private fun ProgressInfoRow(
     label: String,
     value: String,
     maxLines: Int = 1,
+    forceLtrValue: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -238,17 +275,23 @@ private fun ProgressInfoRow(
             fontSize = 16.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(110.dp),
+            modifier = Modifier.width(120.dp),
             maxLines = 1
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyLarge,
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-            maxLines = maxLines
-        )
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides
+                if (forceLtrValue) androidx.compose.ui.unit.LayoutDirection.Ltr
+                else androidx.compose.ui.platform.LocalLayoutDirection.current
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyLarge,
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = maxLines
+            )
+        }
     }
 }
 

@@ -28,9 +28,11 @@ public class ProgressTracker {
         return progressFile.getAbsolutePath();
     }
 
+    private static final Object FILE_LOCK = new Object();
+
     /**
-     * Write progress data to file
-     * Called from Java side if needed
+     * Write progress data to file atomically via a temporary sibling file so readers
+     * never observe a truncated JSON file.
      */
     public void writeProgress(ProgressData data) throws IOException, JSONException {
         JSONObject json = new JSONObject();
@@ -54,8 +56,20 @@ public class ProgressTracker {
         json.put("compressedSizeBytes", data.compressedSizeBytes);
         json.put("outputPath", data.outputPath != null ? data.outputPath : "");
 
-        try (FileOutputStream out = new FileOutputStream(progressFile)) {
-            out.write(json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] payload = json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        synchronized (FILE_LOCK) {
+            File tmpFile = new File(progressFile.getParentFile(), PROGRESS_FILE + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmpFile)) {
+                out.write(payload);
+                out.getFD().sync();
+            }
+            if (!tmpFile.renameTo(progressFile)) {
+                try (FileOutputStream out = new FileOutputStream(progressFile)) {
+                    out.write(payload);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
+            }
         }
     }
 
@@ -64,46 +78,52 @@ public class ProgressTracker {
      * Returns null if file doesn't exist or can't be read
      */
     public ProgressData readProgress() {
-        if (!progressFile.exists()) {
-            return null;
-        }
-
-        try (FileInputStream in = new FileInputStream(progressFile)) {
-            byte[] buffer = new byte[(int) progressFile.length()];
-            int bytesRead = in.read(buffer);
-            if (bytesRead == -1) {
+        synchronized (FILE_LOCK) {
+            if (!progressFile.exists()) {
                 return null;
             }
 
-            String jsonString = new String(buffer, 0, bytesRead, java.nio.charset.StandardCharsets.UTF_8);
-            JSONObject json = new JSONObject(jsonString);
+            try (FileInputStream in = new FileInputStream(progressFile);
+                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                if (baos.size() == 0) {
+                    return null;
+                }
 
-            ProgressData data = new ProgressData();
-            data.operation = json.optString("operation", "");
-            data.totalFiles = json.optInt("totalFiles", 0);
-            data.processedFiles = json.optInt("processedFiles", 0);
-            data.currentFile = json.optString("currentFile", "");
-            data.startTime = json.optLong("startTime", 0);
-            data.lastUpdateTime = json.optLong("lastUpdateTime", 0);
-            data.status = json.optString("status", "in_progress");
-            data.errorMessage = json.optString("errorMessage", "");
-            data.operationId = json.optLong("operationId", 0);
+                String jsonString = new String(baos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                JSONObject json = new JSONObject(jsonString);
 
-            // Batch operation fields
-            data.currentBatchIndex = json.optInt("currentBatchIndex", 0);
-            data.totalBatchCount = json.optInt("totalBatchCount", 0);
-            data.currentBatchFileName = json.optString("currentBatchFileName", "");
+                ProgressData data = new ProgressData();
+                data.operation = json.optString("operation", "");
+                data.totalFiles = json.optInt("totalFiles", 0);
+                data.processedFiles = json.optInt("processedFiles", 0);
+                data.currentFile = json.optString("currentFile", "");
+                data.startTime = json.optLong("startTime", 0);
+                data.lastUpdateTime = json.optLong("lastUpdateTime", 0);
+                data.status = json.optString("status", "in_progress");
+                data.errorMessage = json.optString("errorMessage", "");
+                data.operationId = json.optLong("operationId", 0);
 
-            // Output metadata fields
-            data.originalSizeBytes = json.optLong("originalSizeBytes", 0);
-            data.compressedSizeBytes = json.optLong("compressedSizeBytes", 0);
-            data.outputPath = json.optString("outputPath", "");
+                // Batch operation fields
+                data.currentBatchIndex = json.optInt("currentBatchIndex", 0);
+                data.totalBatchCount = json.optInt("totalBatchCount", 0);
+                data.currentBatchFileName = json.optString("currentBatchFileName", "");
 
-            return data;
+                // Output metadata fields
+                data.originalSizeBytes = json.optLong("originalSizeBytes", 0);
+                data.compressedSizeBytes = json.optLong("compressedSizeBytes", 0);
+                data.outputPath = json.optString("outputPath", "");
 
-        } catch (IOException | JSONException e) {
-            e.printStackTrace();
-            return null;
+                return data;
+
+            } catch (IOException | JSONException e) {
+                e.printStackTrace();
+                return null;
+            }
         }
     }
 
@@ -119,17 +139,18 @@ public class ProgressTracker {
      * Returns true if file was deleted or didn't exist
      */
     public boolean clearProgress() {
-        if (progressFile.exists()) {
-            boolean deleted = progressFile.delete();
-            // Give filesystem time to complete deletion to prevent race conditions
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        synchronized (FILE_LOCK) {
+            boolean deleted = true;
+            if (progressFile.exists()) {
+                deleted = progressFile.delete();
+            }
+            File tmpFile = new File(progressFile.getParentFile(), PROGRESS_FILE + ".tmp");
+            if (tmpFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpFile.delete();
             }
             return deleted;
         }
-        return true;
     }
 
     /**

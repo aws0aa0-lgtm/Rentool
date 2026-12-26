@@ -18,12 +18,13 @@ import java.io.File
 import java.util.Locale
 
 data class ProgressUiState(
-    val operationType: String = "Initializing...",
+    val operationType: String = "جاري التجهيز...",
     val percentage: Int = 0,
     val fileCount: String = "0/0",
-    val currentFile: String = "Initializing...",
-    val speed: String = "calculating...",
-    val eta: String = "calculating...",
+    val currentFile: String = "جاري التجهيز...",
+    val speed: String = "جاري الحساب...",
+    val eta: String = "جاري الحساب...",
+    val isIndeterminate: Boolean = true,
     val isCompleted: Boolean = false,
     val isFailed: Boolean = false,
     val errorMessage: String? = null,
@@ -108,37 +109,38 @@ class ProgressViewModel(application: Application) : AndroidViewModel(application
         }
 
         // Determine operation type
-        val isCopyingPhase = data.currentFile?.lowercase()?.let {
+        val isCopyingPhase = data.currentFile?.lowercase(Locale.ROOT)?.let {
             it.contains("copy") || it.contains("starting copy")
         } ?: false
 
         var operationType = when {
             isCopyingPhase -> {
                 if (data.operation == "extract") {
-                    "Copying files to destination..."
+                    "جاري نسخ الملفات..."
                 } else {
-                    "Copying archive to destination..."
+                    "جاري نسخ الأرشيف..."
                 }
             }
-            data.operation == "extract" -> "Extracting RPA..."
-            data.operation == "extract_rpa" -> "Extracting RPA Archives..."
-            data.operation == "decompile" || data.operation == "decompile_rpyc" -> "Decompiling RPYC..."
-            data.operation == "extract_dialogues" -> "Extracting Dialogues..."
-            data.operation == "translate_ai" -> "Translating with Gemini AI..."
-            data.operation == "apply_translations" -> "Applying Translations..."
-            data.operation == "inject_arabic" -> "Injecting Arabic Font & RTL..."
-            data.operation == "extract_apk" -> "Extracting APK Assets..."
-            data.operation == "repackage_apk" -> "Repackaging Localized APK..."
-            data.operation == "align_apk" -> "Aligning APK..."
-            data.operation == "sign_apk" -> "Signing APK..."
-            data.operation == "localize_apk" -> "Localizing APK..."
-            data.operation == "localize_game" -> "Localizing Game..."
-            else -> "Creating RPA Archive..."
+            data.operation == "extract" -> "جاري فك أرشيف RPA"
+            data.operation == "extract_rpa" -> "جاري فك أرشيفات RPA"
+            data.operation == "decompile" || data.operation == "decompile_rpyc" -> "جاري تفكيك ملفات RPYC"
+            data.operation == "extract_dialogues" -> "جاري استخراج الحوارات"
+            data.operation == "translate_ai" -> "جاري الترجمة بالذكاء الاصطناعي"
+            data.operation == "apply_translations" -> "جاري تطبيق الترجمات"
+            data.operation == "inject_arabic" -> "جاري حقن الخط العربي و RTL"
+            data.operation == "extract_apk" -> "جاري استخراج ملفات APK"
+            data.operation == "repackage_apk" -> "جاري إعادة حزم ملف APK"
+            data.operation == "align_apk" -> "جاري محاذاة ملف APK"
+            data.operation == "sign_apk" -> "جاري توقيع ملف APK"
+            data.operation == "save_apk" -> "جاري حفظ الملف النهائي"
+            data.operation == "localize_apk" -> "جاري تعريب ملف APK"
+            data.operation == "localize_game" -> "جاري تعريب اللعبة"
+            else -> "جاري المعالجة..."
         }
 
         // Add batch information using our tracked counter
         if (isBatchMode && batchTotal > 0) {
-            val batchInfo = String.format(Locale.US, " (%d of %d)", currentBatchIndex, batchTotal)
+            val batchInfo = String.format(Locale.US, " (%d/%d)", currentBatchIndex, batchTotal)
             operationType += batchInfo
 
             if (batchFileNames != null && currentBatchIndex > 0 && currentBatchIndex <= batchFileNames!!.size) {
@@ -146,29 +148,38 @@ class ProgressViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        val percentage = data.getPercentage()
-        val fileCount = String.format(Locale.US, "%d/%d", data.processedFiles, data.totalFiles)
-        val currentFile = data.currentFile?.takeIf { it.isNotEmpty() } ?: "Initializing..."
+        val isCompleted = data.isCompleted()
+        val isFailed = data.isFailed()
+        val isIndeterminate = !isCompleted && !isFailed && (data.totalFiles <= 0 || data.operation == "sign_apk")
 
-        val speed = data.filesPerSecond.let {
-            if (it > 0) {
-                String.format(Locale.US, "%.1f files/sec", it)
-            } else {
-                "calculating..."
+        val percentage = if (isCompleted) 100 else data.getPercentage().coerceIn(0, 100)
+        val fileCount = when {
+            isIndeterminate -> "—"
+            data.operation == "save_apk" -> String.format(Locale.US, "%d/%d MB", data.processedFiles, data.totalFiles)
+            else -> String.format(Locale.US, "%d/%d", data.processedFiles, data.totalFiles)
+        }
+        val currentFile = data.currentFile?.takeIf { it.isNotEmpty() } ?: "جاري التجهيز..."
+
+        val speed = when {
+            isIndeterminate -> "—"
+            data.filesPerSecond > 0 -> {
+                val unit = when (data.operation) {
+                    "translate_ai" -> "line/s"
+                    "save_apk" -> "MB/s"
+                    else -> "file/s"
+                }
+                String.format(Locale.US, "%.1f %s", data.filesPerSecond, unit)
             }
+            else -> "جاري الحساب..."
         }
 
-        val eta = data.etaMs.let {
-            if (it > 0 && data.processedFiles > 0) {
-                "~" + ProgressData.formatTime(it)
-            } else {
-                "calculating..."
-            }
+        val eta = when {
+            isIndeterminate -> "—"
+            data.etaMs > 0 && data.processedFiles > 0 -> "~" + ProgressData.formatTime(data.etaMs)
+            else -> "جاري الحساب..."
         }
 
         // Handle completion - count RPYC files on IO thread
-        val isCompleted = data.isCompleted()
-        val isFailed = data.isFailed()
         val rpycCount = if (isCompleted && "extract".equals(data.operation, ignoreCase = true) && extractPath != null) {
             // Already on Dispatchers.IO, safe to do file I/O
             countRpycFiles(File(extractPath))
@@ -186,6 +197,7 @@ class ProgressViewModel(application: Application) : AndroidViewModel(application
                     currentFile = currentFile,
                     speed = speed,
                     eta = eta,
+                    isIndeterminate = isIndeterminate,
                     isCompleted = isCompleted,
                     isFailed = isFailed,
                     errorMessage = data.errorMessage?.takeIf { it.isNotEmpty() },
