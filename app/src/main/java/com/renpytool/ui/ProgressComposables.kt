@@ -352,26 +352,30 @@ private fun ApkLocalizedDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "تم تعريب اللعبة وإعادة حزمها وتوقيعها بنجاح في ${formatTime(elapsedMs)}.",
+                    text = "تم تعريب اللعبة وإعادة حزمها وتوقيعها بنجاح (المدة: \u2066${formatTime(elapsedMs)}\u2069)",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "الملف: $fileName",
+                    text = "الملف: \u2066$fileName\u2069",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
                 )
                 if (outputSizeBytes > 0) {
                     Text(
-                        text = "الحجم: ${formatBytes(outputSizeBytes)} • الأسطر: $totalLines",
+                        text = "الحجم: \u2066${formatBytes(outputSizeBytes)}\u2069 • الأسطر: \u2066$totalLines\u2069",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = outputPath,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                ) {
+                    Text(
+                        text = outputPath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "ملاحظة: إذا كانت النسخة الأصلية مثبّتة، احذفها أولاً ثم ثبّت هذه النسخة.",

@@ -20,8 +20,8 @@ android {
         applicationId "com.renpytool"
         minSdk 33
         targetSdk 34
-        versionCode 17
-        versionName "1.7.8"
+        versionCode 18
+        versionName "1.7.9"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -116,7 +116,7 @@ dependencies {
     implementation 'io.github.rosemoe:language-textmate'
 
     // APK signing for APK localization & repacking
-    implementation 'com.android.tools.build:apksig:8.2.0'
+    implementation 'com.android.tools.build:apksig:8.7.3'
 
     // BouncyCastle for generating self-signed certificates
     implementation 'org.bouncycastle:bcpkix-jdk15on:1.70'

@@ -3,6 +3,7 @@ package com.renpytool
 import android.content.Context
 import android.util.Log
 import com.android.apksig.ApkSigner
+import com.android.apksig.ApkVerifier
 import com.renpytool.keystore.KeystoreManager
 import com.renpytool.keystore.SigningOption
 import org.bouncycastle.asn1.x500.X500Name
@@ -251,6 +252,7 @@ class ApkManager(private val context: Context) {
                 .toList()
 
             val totalEntries = keepEntries.size + newFiles.size
+            val seenEntries = HashSet<String>(totalEntries)
             var done = 0
             var lastReportMs = 0L
 
@@ -267,6 +269,11 @@ class ApkManager(private val context: Context) {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(outputApk), 65536)).use { out ->
                 for (entry in keepEntries) {
                     if (isCanceled?.invoke() == true) throw InterruptedException("Paused by user")
+                    if (!seenEntries.add(entry.name)) {
+                        Log.w(TAG, "Skipping duplicate APK entry: ${entry.name}")
+                        done++
+                        continue
+                    }
                     copyZipEntry(zip, entry, out, copyBuf)
                     done++
                     reportProgress()
@@ -280,6 +287,11 @@ class ApkManager(private val context: Context) {
                         restoreRenpyPrefix(relPath)
                     } else {
                         ASSETS_PATH + relPath
+                    }
+                    if (!seenEntries.add(apkEntryPath)) {
+                        Log.w(TAG, "Skipping duplicate asset entry: $apkEntryPath")
+                        done++
+                        continue
                     }
                     addZipEntry(out, apkEntryPath, file, copyBuf)
                     done++
@@ -317,15 +329,28 @@ class ApkManager(private val context: Context) {
                             if (isCanceled?.invoke() == true) throw InterruptedException("Paused by user")
 
                             val nameBytes = entry.name.toByteArray(Charsets.UTF_8)
+                            val forceStored = entry.name == "resources.arsc" && entry.method != ZipEntry.STORED
+                            val targetMethod = if (forceStored) ZipEntry.STORED else entry.method
+                            var arscBytes: ByteArray? = null
+                            var arscCrc = 0L
+
+                            if (forceStored) {
+                                val data = zipFile.getInputStream(entry).use { it.readBytes() }
+                                val crcCalc = CRC32().apply { update(data) }
+                                arscBytes = data
+                                arscCrc = crcCalc.value
+                            }
+
                             val newEntry = ZipEntry(entry.name).apply {
                                 time = entry.time
                                 comment = entry.comment
-                                method = entry.method
+                                method = targetMethod
 
-                                if (entry.method == ZipEntry.STORED) {
-                                    size = entry.size
-                                    compressedSize = entry.size
-                                    crc = entry.crc
+                                if (targetMethod == ZipEntry.STORED) {
+                                    val entrySize = if (forceStored) arscBytes!!.size.toLong() else entry.size
+                                    size = entrySize
+                                    compressedSize = entrySize
+                                    crc = if (forceStored) arscCrc else entry.crc
 
                                     val alignment = if (entry.name.endsWith(".so")) 16384L else 4L
                                     // Local file header size = 30 bytes + filename bytes + extra bytes
@@ -341,10 +366,14 @@ class ApkManager(private val context: Context) {
                             }
 
                             outZip.putNextEntry(newEntry)
-                            zipFile.getInputStream(entry).use { input ->
-                                var read: Int
-                                while (input.read(copyBuf).also { read = it } != -1) {
-                                    outZip.write(copyBuf, 0, read)
+                            if (forceStored && arscBytes != null) {
+                                outZip.write(arscBytes)
+                            } else {
+                                zipFile.getInputStream(entry).use { input ->
+                                    var read: Int
+                                    while (input.read(copyBuf).also { read = it } != -1) {
+                                        outZip.write(copyBuf, 0, read)
+                                    }
                                 }
                             }
                             outZip.closeEntry()
@@ -434,8 +463,23 @@ class ApkManager(private val context: Context) {
                     .setV2SigningEnabled(true)
                     .setV3SigningEnabled(true)
                     .setV4SigningEnabled(false)
+                    .setDebuggableApkPermitted(true)
                     .build()
                     .sign()
+
+                // Verify the signed APK immediately so broken output is caught before install
+                val verifyResult = ApkVerifier.Builder(signedApk).build().verify()
+                if (!verifyResult.isVerified) {
+                    val details = verifyResult.errors.joinToString("; ") { it.toString() }
+                        .ifEmpty { "Unknown verification failure" }
+                    throw Exception("Signed APK verification failed: $details")
+                }
+                Log.i(
+                    TAG,
+                    "APK verified (v1=${verifyResult.isVerifiedUsingV1Scheme}, " +
+                        "v2=${verifyResult.isVerifiedUsingV2Scheme}, " +
+                        "v3=${verifyResult.isVerifiedUsingV3Scheme})"
+                )
             }
 
             Log.i(TAG, "APK signed successfully: ${signedApk.absolutePath}")
@@ -447,6 +491,7 @@ class ApkManager(private val context: Context) {
 
     private fun isSignatureEntry(name: String): Boolean {
         val upper = name.uppercase(Locale.ROOT)
+        if (upper == "STAMP-CERT-SHA256") return true
         if (!upper.startsWith("META-INF/")) return false
         return upper == "META-INF/MANIFEST.MF" ||
             upper.endsWith(".SF") ||
